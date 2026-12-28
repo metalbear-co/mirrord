@@ -880,6 +880,28 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
         }
     }
 
+    // Few splits have a queue without a filter, so the section only appears when one does.
+    let no_filter_queues = status
+        .map(|status| status.no_filter_queues.as_slice())
+        .unwrap_or_default();
+    if !no_filter_queues.is_empty() {
+        lines.extend([
+            Line::default(),
+            section(format!("WITHOUT A FILTER ({})", no_filter_queues.len())),
+        ]);
+    }
+    for queue in no_filter_queues {
+        lines.extend([
+            entry(&queue.id, &queue.queue_type),
+            field(
+                4,
+                "Receives",
+                "nothing".to_owned(),
+                Style::default().fg(theme::AMBER),
+            ),
+        ]);
+    }
+
     let pods = status
         .map(|status| status.target_pods.as_slice())
         .unwrap_or_default();
@@ -916,6 +938,34 @@ fn details_lines(split: &QueueSplit, width: usize) -> Vec<Line<'static>> {
                         )
                     }),
             );
+        }
+    }
+
+    // Most splits are never held, so the section only appears when the operator has stopped
+    // reading one of this split's queues.
+    let held_queues = status
+        .map(|status| status.held_queues.as_slice())
+        .unwrap_or_default();
+    if !held_queues.is_empty() {
+        lines.extend([
+            Line::default(),
+            section(format!("HELD QUEUES ({})", held_queues.len())),
+        ]);
+    }
+    for held in held_queues {
+        lines.extend([
+            entry(&held.id, &held.queue_type),
+            field(4, "Task queue", held.queue.clone(), Style::default()),
+            field(
+                4,
+                "Held tasks",
+                held.task_kind.clone(),
+                Style::default().fg(theme::AMBER),
+            ),
+            field(4, "Full queue", held.full_queue.clone(), Style::default()),
+        ]);
+        if let Some(since) = &held.since {
+            lines.push(field(4, "Since", since.0.to_string(), Style::default()));
         }
     }
 

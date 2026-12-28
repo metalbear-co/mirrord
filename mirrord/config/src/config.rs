@@ -37,14 +37,44 @@ pub enum ConfigError {
         error: Box<dyn Error + Send + Sync>,
     },
 
+    /// The operator converts its [`FromFileError`]s into this with `?`, so it doesn't name the
+    /// file. [`ConfigError::LoadFile`] does.
     #[error("failed to read config from file: {0}")]
     FromFileError(#[from] FromFileError),
+
+    /// The config file couldn't be read. Like [`ConfigError::LoadFile`], it names the file because
+    /// the user may have picked one that mirrord can't see, such as a `C:\` path when mirrord runs
+    /// in WSL.
+    ///
+    /// The message already includes `error`, so `error` isn't the source. Otherwise a report that
+    /// prints the chain of sources, as `mirrord ui` does, would repeat the reason.
+    #[error("failed to read config from file `{}`: {error}", path.display())]
+    ReadFile { path: PathBuf, error: io::Error },
+
+    /// The config file was read, but its extension, template or content is invalid.
+    ///
+    /// When a JSON, TOML or YAML file doesn't parse, the message leaves out what the parser says,
+    /// because it can quote values from the file, such as secrets. A report that prints the chain
+    /// of sources, as `mirrord ui` does, shows it. A template error keeps Tera's causes in the
+    /// message, which for a template syntax error include the line of the file (see the `Display`
+    /// of [`FromFileError`]).
+    #[error("failed to read config from file `{}`: {error}", path.display())]
+    LoadFile {
+        path: PathBuf,
+        #[source]
+        error: Box<FromFileError>,
+    },
 
     #[error("Invalid FS mode `{0}`!")]
     InvalidFsMode(String),
 
     #[error("Conflicting configuration found `{0}`")]
     Conflict(String),
+
+    /// A setting that a session started with `share` can't use. The message is written for the
+    /// user, so it is shown as it is.
+    #[error("{0}")]
+    Share(String),
 
     /// A [`ConfigError::Conflict`] that is resolved by changing one setting, so tools such as
     /// `mirrord mcp` can point at it.
@@ -144,7 +174,8 @@ impl fmt::Display for FromFileError {
                 error
             }
             Self::Read(error) => {
-                f.write_str("failed to read the file")?;
+                // An error from the OS has no source, so the reason is only in its own message.
+                write!(f, "{error}")?;
                 error
             }
         };

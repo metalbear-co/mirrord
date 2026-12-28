@@ -1,0 +1,12 @@
+load("@crates//mirrord-debug-hold:data.bzl", "crate_data")
+load("//bazel:rust.bzl", "crate_package")
+
+crate = crate_package(crate_data = crate_data())
+
+crate.library()
+
+crate.unit_tests(
+    data = glob(["src/runtime/dotnet/testdata/hello/*"]),
+    compile_data = glob(["src/runtime/dotnet/testdata/*.hex"]),
+    size = "medium",
+)

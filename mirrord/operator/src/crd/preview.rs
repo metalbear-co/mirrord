@@ -5,7 +5,7 @@
 //! tracks the session lifecycle (`Initializing` → `Waiting` → `Ready` / `Idle` / `Failed`),
 //! which the CLI watches to report progress back to the user.
 
-use std::{collections::BTreeMap, ops::Not, time::Duration};
+use std::{collections::BTreeMap, fmt, ops::Not, time::Duration};
 
 use k8s_openapi::{
     apimachinery::pkg::apis::meta::v1::{Condition, MicroTime},
@@ -15,7 +15,6 @@ use kube::{
     Api, Client, CustomResource,
     api::{Patch, PatchParams},
 };
-#[cfg(feature = "client")]
 use mirrord_config::feature::preview::PreviewLabelsConfig;
 use mirrord_config::{
     feature::{
@@ -35,14 +34,14 @@ use crate::crd::queue_filter::{MessageFilter, QueueType, message_filter_crd_sche
 pub mod sync_config;
 pub mod view;
 pub use sync_config::{
-    PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncInstall,
+    PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncPrepare,
+    PreviewSyncRestart, PreviewSyncRun,
 };
 use uuid::Uuid;
 
-use super::{db_branching::core::ConnectionSource, session::SessionTarget};
-#[cfg(feature = "client")]
+use super::{SessionAuthMethod, db_branching::core::ConnectionSource, session::SessionTarget};
 use crate::client::connect_params::BranchDbNames;
-use crate::sync::{AppReport, InstallReport, SidecarState};
+use crate::sync::{AppReport, PrepareReport, SidecarState};
 
 /// This resource represents a preview environment created by the `mirrord preview start` command.
 #[derive(CustomResource, Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -88,6 +87,13 @@ pub struct PreviewSessionSpec {
     /// Number of replicas created by the deployment.
     #[serde(default = "PreviewSessionSpec::default_replicas")]
     pub replicas: i32,
+
+    /// Autoscaling of the preview's Deployment, copied from the target's
+    /// `HorizontalPodAutoscaler` within these bounds.
+    ///
+    /// `None` (also what older CLIs send) runs `replicas` pods and never creates an autoscaler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoscale: Option<PreviewAutoscaleConfig>,
 
     /// Incoming traffic configuration for the preview environment.
     ///
@@ -173,11 +179,74 @@ pub struct PreviewSessionSpec {
     #[serde(default, skip_serializing_if = "Not::not")]
     pub auto_queue_splitting: bool,
 
-    /// Code sync settings. When set, the CLI pushes its local tree into the preview pod. `image`
-    /// may then be empty, and the preview runs the target's image with the pushed code. Sent
+    /// Code sync settings. When set, the CLI syncs its local tree into the preview pod. `image`
+    /// may then be empty, and the preview runs the target's image with the synced code. Sent
     /// only to operators advertising `PreviewCodeSync`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncConfig>,
+
+    /// Who created the session, written from the request's identity: by the operator's
+    /// `previewsessions` route (`operator.metalbear.co/v1alpha1`), and for a session created
+    /// straight through the Kubernetes API, as older CLIs do, by the operator's admission webhook.
+    /// The webhook replaces the owner a request names, unless the caller may `create`
+    /// `mirrordclustersessions` cluster-wide (the operator, a multi-cluster primary or a cluster
+    /// admin): such a caller keeps the owner it names, on create and on update.
+    ///
+    /// The operator checks the target and the ConfigMaps and Secrets the preview's pods use
+    /// against this user's RBAC, and refuses a session without one. Only this user may post the
+    /// session's secret mounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<PreviewSessionOwner>,
+}
+
+/// The `group/version` the operator serves `previewsessions` under: a pass-through to the
+/// [`PreviewSession`] resource that checks the caller's RBAC on it and writes
+/// [`PreviewSessionSpec::owner`]. A CLI logged in through SSO reaches only this API group, and
+/// every CLI uses it when the operator advertises `PreviewSessionRoutes`.
+pub const PREVIEW_SESSIONS_ROUTE_GROUP_VERSION: &str = "operator.metalbear.co/v1alpha1";
+
+/// Rewrites a request path of the [`PreviewSession`] resource to the same request on the
+/// operator's preview session route, or returns `None` for any other path.
+///
+/// `/apis/<preview group>/<version>[/namespaces/<ns>]/previewsessions[/<name>]` becomes
+/// `/apis/operator.metalbear.co/v1alpha1[/namespaces/<ns>]/previewsessions[/<name>]`. The query
+/// string is not part of `path` and is kept by the caller.
+pub fn preview_sessions_route_path(path: &str) -> Option<String> {
+    let resource_prefix = format!(
+        "/apis/{}/{}/",
+        <PreviewSession as kube::Resource>::group(&()),
+        <PreviewSession as kube::Resource>::version(&())
+    );
+    let rest = path.strip_prefix(&resource_prefix)?;
+    let plural = <PreviewSession as kube::Resource>::plural(&());
+    let names_the_resource = rest
+        .split('/')
+        .enumerate()
+        .any(|(index, part)| part == plural && (index == 0 || index == 2));
+    names_the_resource.then(|| format!("/apis/{PREVIEW_SESSIONS_ROUTE_GROUP_VERSION}/{rest}"))
+}
+
+/// The user a [`PreviewSession`] was created by, as the operator's preview session route or its
+/// admission webhook saw them.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSessionOwner {
+    /// The Kubernetes username RBAC knows the creator by.
+    pub username: String,
+
+    /// The creator's Kubernetes groups, which RBAC bindings can name too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+
+    /// The extra attributes the API server authenticated the creator with, such as the scopes of
+    /// a scoped token. Access reviews about the creator carry them, so an authorizer that reads
+    /// them answers as it would for the creator's own requests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Vec<String>>,
+
+    /// How the creator proved who they are. `None` when the operator could not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<SessionAuthMethod>,
 }
 
 /// The user's versions of the target and the ConfigMaps and Secrets its pod uses.
@@ -304,8 +373,101 @@ pub struct PreviewIdleConfig {
     pub wake_timeout_secs: Option<u64>,
 }
 
+impl PreviewIdleConfig {
+    /// The shortest wake timeout the operator honors: with none, it would flush held requests
+    /// toward a podless `Service` at once. The CLI refuses a zero `wake_timeout_secs`, but a
+    /// direct CR client on a stale installed schema can still submit one.
+    pub const MIN_WAKE_TIMEOUT: Duration = Duration::from_secs(1);
+
+    /// The longest wake timeout the operator honors: a deadline that far off can't be told from
+    /// none, and a longer one may not fit in an `Instant`, which the operator counts it from.
+    pub const MAX_WAKE_TIMEOUT: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
+    /// How long a waking preview holds traffic while its pods boot: `wake_timeout_secs`, as the
+    /// session sets it, or `operator_default` without it, between [`Self::MIN_WAKE_TIMEOUT`] and
+    /// [`Self::MAX_WAKE_TIMEOUT`]. The operator and `mirrord preview wake` both read it here.
+    pub fn wake_timeout(wake_timeout_secs: Option<u64>, operator_default: Duration) -> Duration {
+        wake_timeout_secs
+            .map_or(operator_default, Duration::from_secs)
+            .clamp(Self::MIN_WAKE_TIMEOUT, Self::MAX_WAKE_TIMEOUT)
+    }
+}
+
+/// Autoscaling configuration for preview environments.
+///
+/// The operator copies the target's `HorizontalPodAutoscaler` (metrics, thresholds and scaling
+/// behavior) onto the preview's Deployment, bounded by `min_replicas` and `max_replicas`, and
+/// deletes the copy with the session. An idle session is still scaled to zero, which disables the
+/// copied autoscaler until the session wakes at `min_replicas`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewAutoscaleConfig {
+    /// The fewest preview pods while the session isn't idle. `None` means 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_replicas: Option<i32>,
+
+    /// The most preview pods. `None` means the target autoscaler's maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_replicas: Option<i32>,
+
+    /// What the operator does with a target that has no autoscaler: `Some(true)` runs the
+    /// session with `replicas` pods and no autoscaler of its own, which is what `mirrord up`
+    /// asks for when `autoscale` comes from `common` and not from the service itself. `None`
+    /// (also what older CLIs send) or `Some(false)` fails the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_autoscaler_optional: Option<bool>,
+}
+
+impl PreviewAutoscaleConfig {
+    /// The fewest preview pods while the session isn't idle.
+    pub fn min_replicas(&self) -> i32 {
+        self.min_replicas.unwrap_or(1)
+    }
+
+    /// Whether a target without an autoscaler fails the session.
+    pub fn target_autoscaler_required(&self) -> bool {
+        self.target_autoscaler_optional != Some(true)
+    }
+}
+
+/// The autoscaling of a preview session, as the operator resolved it from the target.
+///
+/// Reported on every session that runs preview pods, with or without `spec.autoscale`, so the CLI
+/// can tell a user whose target autoscales that the preview doesn't.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewAutoscalingStatus {
+    /// The bounds of the target's own autoscaler. `None` when the target has none, or when the
+    /// operator couldn't look it up.
+    ///
+    /// Serialized as `null` rather than skipped, like `preview`, so that a status merge patch
+    /// clears the range a previous task run reported.
+    #[serde(default)]
+    pub target: Option<PreviewReplicaRange>,
+
+    /// The bounds of the autoscaler the operator created for the preview. `None` when the
+    /// session runs a fixed number of pods: without `spec.autoscale`, or with it when the target
+    /// has no autoscaler and `spec.autoscale` tolerates that.
+    #[serde(default)]
+    pub preview: Option<PreviewReplicaRange>,
+}
+
+/// The replica bounds of a `HorizontalPodAutoscaler`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewReplicaRange {
+    pub min_replicas: i32,
+    pub max_replicas: i32,
+}
+
+impl fmt::Display for PreviewReplicaRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{} pods", self.min_replicas, self.max_replicas)
+    }
+}
+
 impl PreviewSessionSpec {
-    fn default_replicas() -> i32 {
+    pub fn default_replicas() -> i32 {
         1
     }
 
@@ -452,10 +614,13 @@ pub struct PreviewSessionStatus {
 
     /// Public host at which this preview is reachable through `mirrord-share-ingress`.
     ///
-    /// Minted by the operator as `<slug>.<shareDomain>` when the session uses the default
-    /// key-derived baggage filter and the operator is configured with a share domain.
-    /// `None` for sessions with a custom HTTP filter, when share-ingress is not configured,
-    /// or when running against an older operator that does not set this field.
+    /// Minted by the operator as `<slug>.<shareDomain>` when the operator is configured with a
+    /// share domain, whatever the session's HTTP filter. A session with a custom filter also
+    /// routes requests that carry the `baggage: mirrord-session=<key>` header share-ingress
+    /// injects, so its own filter keeps working while the share link reaches the preview.
+    /// `None` when share-ingress is not configured, or when running against an older operator
+    /// that does not set this field. Operators before 3.198.0 mint no share host for sessions
+    /// with a custom HTTP filter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_host: Option<String>,
 
@@ -477,6 +642,14 @@ pub struct PreviewSessionStatus {
     /// idle), and cleared when the session becomes `Ready` again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_since: Option<MicroTime>,
+
+    /// How the session's pods scale, resolved from the target when the session's task starts.
+    ///
+    /// `None` for a session that runs no preview pods (targetless, split-only, CronJob), before
+    /// the task resolved it, or when running against an older operator that does not set this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoscaling: Option<PreviewAutoscalingStatus>,
 
     /// Standard conditions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -509,6 +682,14 @@ pub struct PreviewSyncStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_disabled: Option<String>,
 
+    /// Why the preview's pods in the other workload clusters can't get the synced code from this
+    /// pod, such as a target with `hostNetwork`, so the preview runs its pods on the Default
+    /// cluster only. Written by the operator of the Default cluster's pod of a multi-cluster
+    /// preview, and synced to the Primary with the rest of the status. `None` when nothing keeps
+    /// them from it, which includes a status that an operator older than this field wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas_disabled: Option<String>,
+
     /// The image that the preview pod runs the app in: the session's own image, or, for a
     /// session without one, the target's image when the operator built the pod. `mirrord preview
     /// sync` reuses a session without an image only while the target still names this one. Set
@@ -529,27 +710,28 @@ pub struct PreviewSyncStatus {
     #[serde(default)]
     pub sidecar_error: Option<String>,
 
-    /// Whether a `mirrord preview sync` is connected to the operator to push code to the
+    /// Whether a `mirrord preview sync` is connected to the operator to sync code into the
     /// preview.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_attached: Option<bool>,
 
-    /// The generation of the last push that the code volume holds. Each push that the sidecar
+    /// The generation of the last sync that the code volume holds. Each sync that the sidecar
     /// applies adds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
 
-    /// When the sidecar last applied a push.
+    /// When the sidecar last applied a sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<MicroTime>,
 
-    /// The last run of `install.command` in the preview pod, while a sidecar that relays the
+    /// The last run of `prepare.command` in the preview pod, while a sidecar that relays the
     /// supervisor's report is connected.
     #[serde(default)]
-    pub install: Option<InstallReport>,
+    pub prepare: Option<PrepareReport>,
 
     /// The app, the process of `run.command` in the preview pod, while a sidecar that relays the
-    /// supervisor's report is connected.
+    /// supervisor's report is connected. `None` without `run`, because the container then runs
+    /// its own command and no supervisor reports on it.
     #[serde(default)]
     pub app: Option<AppReport>,
 }
@@ -570,10 +752,10 @@ pub enum PreviewSyncSidecarState {
     /// The sidecar copies the image's files to the code volume.
     Seeding,
 
-    /// The code volume holds no push yet.
+    /// The code volume holds no sync yet.
     AwaitingFirstPush,
 
-    /// The code volume holds the push of [`PreviewSyncStatus::generation`].
+    /// The code volume holds the sync of [`PreviewSyncStatus::generation`].
     Synced,
 
     /// The sidecar can't go on, for the reason in [`PreviewSyncStatus::sidecar_error`].
@@ -608,7 +790,7 @@ pub enum PreviewCodeStorageKind {
     Pvc,
 
     /// An `emptyDir` in the pod. The code is deleted with the pod, so the session never scales to
-    /// zero, and a replaced pod waits for another push.
+    /// zero, and a replaced pod waits for another sync.
     EmptyDir,
 
     /// For future compatibility.
@@ -698,6 +880,9 @@ pub struct PreviewStatusUpdate {
     /// skipped) from "clear the field" (`Some(None)`, serialized as an explicit `null`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_since: Option<Option<MicroTime>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autoscaling: Option<PreviewAutoscalingStatus>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<Vec<Condition>>,
@@ -843,7 +1028,7 @@ impl PreviewIncomingConfig {
         match value.mode {
             IncomingMode::Off => None,
             IncomingMode::Mirror | IncomingMode::Steal => Some(Self {
-                ports: value.ports.as_ref().map(|p| p.iter().copied().collect()),
+                ports: value.ports.clone(),
                 ignore_ports: value.ignore_ports.iter().copied().collect(),
                 steal,
                 http_filter: http_filter
@@ -857,29 +1042,14 @@ impl PreviewIncomingConfig {
         }
     }
 
+    /// The filter for operators that need a local session's documented filter to be this same text
+    /// to pause the preview for it. For newer ones the CLI sets a filter that keeps longer keys
+    /// out, see [`MirrordOperatorCrd::pauses_preview_by_key`](super::MirrordOperatorCrd).
     fn default_http_filter(key: &str) -> HttpFilterConfig {
         HttpFilterConfig {
             header_filter: Some(format!("^baggage: .*mirrord-session={key}.*$")),
             ..Default::default()
         }
-    }
-
-    /// Whether this config uses the default key-derived baggage-header filter.
-    ///
-    /// `mirrord-share-ingress` only serves such sessions: it injects
-    /// `baggage: mirrord-session=<key>`, which routes through the operator's steal only when the
-    /// session filters on exactly that header. Sessions with a custom filter (a path filter, a
-    /// different header, a jq filter, or composed filters) are not served, so no share host is
-    /// minted for them.
-    pub fn is_default_key_filter(&self, key: &str) -> bool {
-        if !self.steal {
-            return false;
-        }
-
-        self.http_filter
-            .as_deref()
-            .and_then(|filter| serde_json::from_str::<HttpFilterConfig>(filter).ok())
-            .is_some_and(|filter| filter == Self::default_http_filter(key))
     }
 }
 
@@ -893,14 +1063,57 @@ mod tests {
     use super::*;
     use crate::crd::session::KubeResourceTarget;
 
+    /// A session stored before `owner` existed, as older CLIs and operators write it, still
+    /// parses, with no owner, and a session the route stamped keeps its owner on the way back.
+    #[test]
+    fn sessions_without_an_owner_still_parse() {
+        let stored = serde_json::json!({
+            "image": "app:v2",
+            "key": "pr-7",
+            "target": {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "name": "app",
+                "container": "app",
+            },
+            "ttlSecs": 3600,
+            "replicas": 1,
+        });
+        let spec: PreviewSessionSpec = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(spec.owner, None);
+        assert_eq!(
+            serde_json::to_value(&spec).unwrap().get("owner"),
+            None,
+            "a session without an owner is written back without the field"
+        );
+
+        let mut stamped = stored;
+        stamped
+            .as_object_mut()
+            .expect("the stored spec is an object")
+            .insert(
+                "owner".to_owned(),
+                serde_json::json!({
+                    "username": "dev@example.com",
+                    "groups": ["developers"],
+                    "authMethod": "sso",
+                    "addedLater": true,
+                }),
+            );
+        let spec: PreviewSessionSpec = serde_json::from_value(stamped).unwrap();
+        let owner = spec.owner.expect("the stamped owner parses");
+        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Sso));
+        assert_eq!(owner.groups, vec!["developers".to_owned()]);
+    }
+
     /// The operator writes the status with a merge patch, which keeps a field that the patch
-    /// leaves out, so a sync status without the supervisor's report writes `install` and `app` as
+    /// leaves out, so a sync status without the supervisor's report writes `prepare` and `app` as
     /// `null`, which clears the ones that the status holds.
     #[test]
     fn a_sync_status_without_a_report_clears_the_stored_one() {
         let status = serde_json::to_value(PreviewSyncStatus::default()).unwrap();
 
-        assert_eq!(status.get("install"), Some(&serde_json::Value::Null));
+        assert_eq!(status.get("prepare"), Some(&serde_json::Value::Null));
         assert_eq!(status.get("app"), Some(&serde_json::Value::Null));
     }
 
@@ -1000,53 +1213,6 @@ mod tests {
 
         assert_eq!(filter.path_filter.as_deref(), Some("^/preview$"));
         assert_eq!(filter.header_filter, None);
-    }
-
-    #[test]
-    fn default_key_filter_is_recognized() {
-        let incoming = PreviewIncomingConfig::from_config(
-            &IncomingConfig {
-                mode: IncomingMode::Steal,
-                ..Default::default()
-            },
-            "pr-123",
-        )
-        .expect("steal mode should produce a preview incoming config");
-
-        assert!(incoming.is_default_key_filter("pr-123"));
-        assert!(!incoming.is_default_key_filter("other-key"));
-    }
-
-    #[test]
-    fn custom_filter_is_not_a_default_key_filter() {
-        let incoming = PreviewIncomingConfig::from_config(
-            &IncomingConfig {
-                mode: IncomingMode::Steal,
-                http_filter: HttpFilterConfig {
-                    path_filter: Some("^/preview$".to_owned()),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            "pr-123",
-        )
-        .expect("steal mode should produce a preview incoming config");
-
-        assert!(!incoming.is_default_key_filter("pr-123"));
-    }
-
-    #[test]
-    fn mirror_session_is_not_a_default_key_filter() {
-        let incoming = PreviewIncomingConfig::from_config(
-            &IncomingConfig {
-                mode: IncomingMode::Mirror,
-                ..Default::default()
-            },
-            "pr-123",
-        )
-        .expect("mirror mode should produce a preview incoming config");
-
-        assert!(!incoming.is_default_key_filter("pr-123"));
     }
 
     #[test]
@@ -1262,6 +1428,35 @@ mod tests {
         let restored: PreviewIdleConfig =
             serde_json::from_value(value).expect("idle config should deserialize");
         assert_eq!(restored, idle);
+    }
+
+    /// A preview without a wake timeout of its own waits as long as its operator's default, and
+    /// none waits less or more than the operator honors, so `mirrord preview wake` waits as long
+    /// as the slowest preview may take, and no longer, and a deadline counted from it fits.
+    #[test]
+    fn wake_timeout_falls_back_to_the_operator_default_and_is_clamped() {
+        let operator_default = Duration::from_secs(90);
+
+        assert_eq!(
+            PreviewIdleConfig::wake_timeout(None, operator_default),
+            operator_default
+        );
+        assert_eq!(
+            PreviewIdleConfig::wake_timeout(Some(300), operator_default),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            PreviewIdleConfig::wake_timeout(Some(0), operator_default),
+            PreviewIdleConfig::MIN_WAKE_TIMEOUT
+        );
+        assert_eq!(
+            PreviewIdleConfig::wake_timeout(None, Duration::ZERO),
+            PreviewIdleConfig::MIN_WAKE_TIMEOUT
+        );
+        assert_eq!(
+            PreviewIdleConfig::wake_timeout(Some(u64::MAX), operator_default),
+            PreviewIdleConfig::MAX_WAKE_TIMEOUT
+        );
     }
 
     #[test]
@@ -1532,6 +1727,11 @@ pub struct PreviewDbBranchingConfig {
     /// turbopuffer branch namespace names to use for this session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turbopuffer_branch_names: Vec<String>,
+
+    /// Generic branch database names to use for this session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_branch_names: Vec<String>,
+
     /// This session's own connection mapping for the branches it reuses, keyed by branch
     /// resource name.
     ///
@@ -1567,6 +1767,7 @@ impl PreviewDbBranchingConfig {
             cockroachdb_branch_names,
             s3_branch_names,
             turbopuffer_branch_names,
+            generic_branch_names,
             connection_sources: _,
         } = self;
 
@@ -1583,6 +1784,7 @@ impl PreviewDbBranchingConfig {
             cockroachdb_branch_names.iter(),
             s3_branch_names.iter(),
             turbopuffer_branch_names.iter(),
+            generic_branch_names.iter(),
         ]
         .into_iter()
         .flatten()
@@ -1590,27 +1792,47 @@ impl PreviewDbBranchingConfig {
     }
 
     /// Returns `None` when all branch name lists are empty.
-    #[cfg(feature = "client")]
+    ///
+    /// [`BranchDbNames`] is unpacked field by field on purpose: a dialect added there then fails
+    /// to compile here until it is carried into the preview, instead of silently going missing.
     pub fn from_db_names(branch_db_names: BranchDbNames) -> Option<Self> {
         if branch_db_names.is_empty() {
-            None
-        } else {
-            Some(Self {
-                mysql_branch_names: branch_db_names.mysql,
-                mariadb_branch_names: branch_db_names.mariadb,
-                pg_branch_names: branch_db_names.pg,
-                dynamodb_branch_names: branch_db_names.dynamodb,
-                mongodb_branch_names: branch_db_names.mongodb,
-                mssql_branch_names: branch_db_names.mssql,
-                redis_branch_names: branch_db_names.redis,
-                spanner_branch_names: branch_db_names.spanner,
-                clickhouse_branch_names: branch_db_names.clickhouse,
-                cockroachdb_branch_names: branch_db_names.cockroachdb,
-                s3_branch_names: branch_db_names.s3,
-                turbopuffer_branch_names: branch_db_names.turbopuffer,
-                connection_sources: branch_db_names.connection_sources,
-            })
+            return None;
         }
+
+        let BranchDbNames {
+            pg,
+            mysql,
+            mariadb,
+            dynamodb,
+            mongodb,
+            mssql,
+            redis,
+            spanner,
+            clickhouse,
+            cockroachdb,
+            generic,
+            s3,
+            turbopuffer,
+            connection_sources,
+        } = branch_db_names;
+
+        Some(Self {
+            mysql_branch_names: mysql,
+            mariadb_branch_names: mariadb,
+            pg_branch_names: pg,
+            dynamodb_branch_names: dynamodb,
+            mongodb_branch_names: mongodb,
+            mssql_branch_names: mssql,
+            redis_branch_names: redis,
+            spanner_branch_names: spanner,
+            clickhouse_branch_names: clickhouse,
+            cockroachdb_branch_names: cockroachdb,
+            s3_branch_names: s3,
+            turbopuffer_branch_names: turbopuffer,
+            generic_branch_names: generic,
+            connection_sources,
+        })
     }
 }
 
@@ -1684,7 +1906,6 @@ pub struct PreviewLabelFilter {
 
 impl PreviewLabelFilter {
     /// Converts from the user's preview label config. Returns `None` when no filters are set.
-    #[cfg(feature = "client")]
     pub fn from_config(value: &PreviewLabelsConfig) -> Option<Self> {
         let include = value.include.clone().map(Vec::from);
         let exclude = value.exclude.clone().map(Vec::from).unwrap_or_default();

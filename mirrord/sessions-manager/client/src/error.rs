@@ -9,6 +9,8 @@ pub enum SessionsManagerClientError {
     WebSocket(#[from] Box<tokio_tungstenite::tungstenite::Error>),
     #[error("HTTP control plane request failed: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("failed to set up TLS for sessions-manager connections: {0}")]
+    Tls(#[from] rustls::Error),
     #[error("WebSocket data-plane upgrade failed: {0}")]
     WebSocketUpgrade(#[from] ConnectError),
     #[error("Kubernetes request to the operator-hosted sessions-manager failed: {0}")]
@@ -54,6 +56,12 @@ pub enum SessionsManagerClientError {
     ProtocolError(#[from] SessionsManagerProtocolError),
     #[error("authorization header is invalid")]
     InvalidAuthorization,
+    #[error("the sessions-manager subscription options are not a valid header value")]
+    InvalidSubscriptionOptions,
+    /// The operator answered 400, with its message as the body. A registration's options are
+    /// what it validates, so the message names the filter or option it refused.
+    #[error("the operator refused the sessions-manager subscription: {0}")]
+    SubscriptionRefused(String),
     #[error("assignment contains an invalid operator data-plane endpoint")]
     InvalidOperatorDataPlaneEndpoint,
     #[error("sessions-manager shared secret is not a valid header value")]
@@ -77,6 +85,36 @@ pub enum SessionsManagerClientError {
          logs you in again, or MIRRORD_SESSIONS_MANAGER_AUTH_TOKEN is wrong"
     )]
     LoginTokenOrSharedSecretRejected,
+    #[error(
+        "sessions-manager refused the token MIRRORD_SESSIONS_MANAGER_API_KEY was exchanged for. \
+         CI sessions authenticate with it only to a sessions-manager that admits API-key clients, \
+         such as MetalBear Cloud staging's, and only for services whose agents use a key \
+         of the same organization"
+    )]
+    ApiKeyClientRejected,
+    #[error(
+        "sessions-manager or the proxy in front of it refused this session: either it refused the \
+         token MIRRORD_SESSIONS_MANAGER_API_KEY was exchanged for, which CI sessions \
+         authenticate with only to a sessions-manager that admits API-key clients, and only for \
+         services whose agents use a key of the same organization, or \
+         MIRRORD_SESSIONS_MANAGER_AUTH_TOKEN is wrong"
+    )]
+    ApiKeyClientOrSharedSecretRejected,
+    /// The CLI chose the API key for the session, but the process opening this connection has no
+    /// key in its environment.
+    #[error(
+        "this CI session authenticates to sessions-manager with \
+         MIRRORD_SESSIONS_MANAGER_API_KEY, which is not set"
+    )]
+    ApiKeyClientWithoutApiKey,
+    /// sessions-manager itself answers a refused token with 401, so a 403 comes from whatever
+    /// fronts it.
+    #[error(
+        "the proxy in front of sessions-manager refused this session with 403 Forbidden; check \
+         MIRRORD_SESSIONS_MANAGER_AUTH_TOKEN, the shared secret that proxy expects, and that \
+         MIRRORD_SESSIONS_MANAGER_URL (or `sessions_manager.url`) points at sessions-manager"
+    )]
+    Forbidden,
     #[error(
         "MIRRORD_SESSIONS_MANAGER_API_KEY must hold a MetalBear API key, which begins with \
          `metalbear_key_`"
@@ -111,6 +149,10 @@ pub enum SessionsManagerClientError {
     WebSocketUpgradeTimeout,
     #[error("sessions-manager control-plane subscription was superseded")]
     Superseded,
+    /// The sessions-manager said that the agent replica this connection is pinned to is gone,
+    /// and no reconnect can reach it again.
+    #[error("the serverless task this session is attached to is gone")]
+    PinnedReplicaGone,
     #[error("sessions-manager control-plane subscription is closed")]
     SubscriptionClosed,
     #[error("Missing required env var: {0}")]
@@ -121,6 +163,10 @@ pub enum SessionsManagerClientError {
     TaskPanicked,
     #[error("control-plane task was cancelled")]
     TaskCancelled,
+    /// The client for a request to the operator couldn't be built, for example because the
+    /// operator login it reads expired.
+    #[error(transparent)]
+    OperatorClient(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl SessionsManagerClientError {

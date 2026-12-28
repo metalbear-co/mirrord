@@ -52,7 +52,7 @@ impl fmt::Display for LinuxCapability {
 /// {
 ///   "agent": {
 ///     "log_level": "info",
-///     "json_log": false,
+///     "json_log": true,
 ///     "namespace": "default",
 ///     "image": "ghcr.io/metalbear-co/mirrord:latest",
 ///     "image_pull_policy": "IfNotPresent",
@@ -67,7 +67,8 @@ impl fmt::Display for LinuxCapability {
 ///     "override_cache_control": true,
 ///     "max_body_buffer_size": 65535,
 ///     "max_body_buffer_timeout": 1000,
-///     "http_detection_timeout": 2
+///     "http_detection_timeout": 2,
+///     "http_detect_inactive_ports": false
 ///   }
 /// }
 /// ```
@@ -97,14 +98,16 @@ pub struct AgentConfig {
     ///
     /// Controls whether the agent produces logs in a human-friendly format, or json.
     ///
+    /// Defaults to `true`.
+    ///
     /// ```json
     /// {
     ///   "agent": {
-    ///     "json_log": true
+    ///     "json_log": false
     ///   }
     /// }
     /// ```
-    #[config(env = "MIRRORD_AGENT_JSON_LOG", default = false)]
+    #[config(env = "MIRRORD_AGENT_JSON_LOG", default = true)]
     pub json_log: bool,
 
     /// ### agent.namespace {#agent-namespace}
@@ -499,11 +502,24 @@ pub struct AgentConfig {
     /// ### agent.http_detection_timeout {#agent-http_detection_timeout}
     ///
     /// How long, in seconds, to wait for data on a redirected connection during HTTP protocol
-    /// detection before giving up and treating it as raw TCP. The timer resets on every read,
-    /// so total detection time may exceed this value for connections that send data in many
-    /// small chunks.
+    /// detection before giving up and treating it as raw TCP. HTTP filters don't apply to such a
+    /// connection, so when stealing with an HTTP filter, the whole connection, including any HTTP
+    /// requests sent on it later, stays with the target. The timer resets on every read, so total
+    /// detection time may exceed this value for connections that send data in many small chunks.
     #[config(env = "MIRRORD_AGENT_HTTP_DETECTION_TIMEOUT", default = 2)]
     pub http_detection_timeout: u64,
+
+    /// ### agent.http_detect_inactive_ports {#agent-http_detect_inactive_ports}
+    ///
+    /// By default, when no session is stealing from a port the agent is still intercepting,
+    /// a new connection to that port is forwarded to the target unfiltered for as long as it
+    /// stays open, even after a session starts stealing again. With this option, the agent
+    /// detects whether such a connection is HTTP and, if it is, applies the active sessions'
+    /// HTTP filters to each of its requests.
+    ///
+    /// Defaults to `false`.
+    #[config(env = "MIRRORD_AGENT_HTTP_DETECT_INACTIVE_PORTS", default = false)]
+    pub http_detect_inactive_ports: bool,
 
     /// ### agent.http2_max_header_list_size {#agent-http2_max_header_list_size}
     ///
@@ -543,16 +559,26 @@ pub struct AgentConfig {
 
     /// ### agent.jaq_time_limit {#agent-jaq_time_limit}
     ///
-    /// Time limit for running jaq queries, in milliseconds. Defaults to 500ms.
+    /// How long, in seconds, the agent spends on a `header_jq` HTTP filter for one request, all
+    /// its headers together, before it stops the filter and treats the request as not matching.
+    /// Defaults to 1.
+    ///
+    /// Regardless of this limit, a filter is stopped once it has used 250 milliseconds of CPU
+    /// time on one header.
     #[config(default = 1)]
     pub jaq_time_limit: u64,
 
     /// <!--${internal}-->
     /// Create an agent that returns an error after accepting the first client. For testing
     /// purposes. Only supported with job agents (not with ephemeral agents).
-    #[cfg(all(debug_assertions, not(test)))] // not(test) so that it's not included in the schema json.
+    #[cfg(debug_assertions)]
     #[serde(skip)]
-    #[config(env = "MIRRORD_AGENT_TEST_ERROR", default = false, unstable)]
+    #[config(
+        env = "MIRRORD_AGENT_TEST_ERROR",
+        default = false,
+        unstable,
+        skip_schema
+    )]
     pub test_error: bool,
 }
 

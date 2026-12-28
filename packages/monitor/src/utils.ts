@@ -1,4 +1,8 @@
-import type { OperatorPreviewSession, OperatorSessionSummary } from './types'
+import type {
+  CloudSessionsResponse,
+  OperatorPreviewSession,
+  OperatorSessionSummary,
+} from './types'
 
 const MS_PER_SEC = 1000
 const SECS_PER_MIN = 60
@@ -64,6 +68,7 @@ export function previewPhaseTone(preview: OperatorPreviewSession): PreviewTone {
     case 'waiting':
       return 'pending'
     case 'idle':
+    case 'paused':
       return 'idle'
     case 'failed':
       return 'failed'
@@ -83,6 +88,7 @@ export function previewPhaseLabel(
     case 'initializing':
     case 'waiting':
     case 'failed':
+    case 'paused':
       return preview.phase
     case 'ready':
     case 'unknown':
@@ -170,4 +176,13 @@ export function extractSessionKey(config: unknown): string | null {
 export function formatHostPort(address: string, port: number): string {
   const suffix = `:${port}`
   return address.endsWith(suffix) ? address : `${address}${suffix}`
+}
+
+// Without an operator or a kube context, a MetalBear Cloud user isn't missing anything, so the
+// operator and Kubernetes guidance is hidden for them. Decided by the login the backend read, never
+// by a failed check, which says nothing about whether the developer uses Cloud.
+export function usesCloud(
+  cloud: CloudSessionsResponse | null,
+): cloud is CloudSessionsResponse & { email: string } {
+  return cloud?.email !== undefined
 }

@@ -14,8 +14,7 @@ use mirrord_protocol::{
 use rstest::rstest;
 use tempfile::NamedTempFile;
 
-mod common;
-pub use common::*;
+use mirrord_layer_tests::*;
 
 async fn serve_remote_file(intproxy: &mut TestIntProxy, contents: &str, remote_fd: u64) {
     intproxy
@@ -61,6 +60,7 @@ async fn serve_remote_file(intproxy: &mut TestIntProxy, contents: &str, remote_f
             }
             ClientMessage::FileRequest(FileRequest::Close(CloseFileRequest { fd })) => {
                 assert_eq!(fd, remote_fd);
+                intproxy.answer_file_close().await;
                 break;
             }
             other => panic!("Invalid message while serving remote file: {other:?}"),

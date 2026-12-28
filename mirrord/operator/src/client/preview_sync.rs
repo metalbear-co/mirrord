@@ -49,18 +49,18 @@ pub enum PreviewSyncError {
     #[error("the sync stopped: {0}")]
     Operator(String),
 
-    #[error("the preview pod rejected the push: {0}")]
+    #[error("the preview pod rejected the sync: {0}")]
     Rejected(RejectReason),
 
     #[error("the operator stopped the sync: {0}")]
     Unpaired(UnpairReason),
 
-    #[error("the operator answered a push with an unexpected frame: {0:?}")]
+    #[error("the operator answered a sync with an unexpected frame: {0:?}")]
     Unexpected(SyncFrame),
 
     #[error(
-        "the ignore rules of the push take {0} bytes, more than the {MAX_RULES_BYTES} bytes that \
-         one push can carry; the `.gitignore` files, the excludes files and the `ignore` lists of \
+        "the ignore rules of the sync take {0} bytes, more than the {MAX_RULES_BYTES} bytes that \
+         one sync can carry; the `.gitignore` files, the excludes files and the `ignore` lists of \
          the synced directories hold too many lines"
     )]
     RulesTooLarge(usize),
@@ -301,7 +301,7 @@ pub enum SyncEvent {
     /// The sidecar's state.
     Sidecar(SidecarState),
 
-    /// What the preview pod's supervisor reports about the install and the app.
+    /// What the preview pod's supervisor reports about `prepare` and the app.
     Supervisor(SupervisorReport),
 }
 
@@ -517,13 +517,13 @@ impl TreeListing {
                     }
                 } else {
                     let mut file = File::open(&source).map_err(at(&source))?;
-                    let mut hasher = Sha256::new();
+                    let mut hasher = HashWriter(Sha256::new());
                     let size = io::copy(&mut file, &mut hasher).map_err(at(&source))?;
 
                     ManifestKind::File {
                         mode: tar_mode(&listed.permissions, false) & 0o777,
                         size,
-                        hash: hasher.finalize().into(),
+                        hash: hasher.0.finalize().into(),
                     }
                 };
 
@@ -711,6 +711,21 @@ fn pack_paths<'a>(
         archive: builder.into_inner()?.finish()?,
         deleted,
     })
+}
+
+/// Feeds what is written to it into the hasher, so a file can be hashed with [`io::copy`]
+/// without holding it in memory whole.
+struct HashWriter(Sha256);
+
+impl io::Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The bytes of a symlink's `target` as it is written, which, unlike the paths of a tree, may be

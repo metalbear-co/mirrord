@@ -18,8 +18,10 @@ use crate::config::{ConfigError, Result};
 ///
 /// Restricts the session to the agent on this replica, as its `ReplicaId` (the agent's
 /// `MIRRORD_REMOTE_SERVICE_REPLICA`, which defaults to the hosting platform's replica id such as
-/// the ECS task ARN, and then to the container hostname). When unset, sessions-manager offers the
-/// eligible agent with the lowest replica id.
+/// the ECS task ARN, and then to the container hostname). When unset, the session covers every
+/// replica of the service, including replicas that register later. With an operator before
+/// 3.244.0, or with the operator's Helm value `operator.sessionsManagerMultiReplicaRouting:
+/// false`, it is paired with the eligible agent with the lowest replica id instead.
 #[derive(Serialize, Deserialize, Clone, Eq, PartialEq, Hash, Debug, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Enterprise))]
@@ -48,9 +50,17 @@ impl FromSplit for ServerlessTarget {
         })?;
 
         match (split.next(), split.next()) {
-            (Some("container"), Some(container)) => Ok(Self {
+            // A replica id can contain `/`: an ECS replica's is its task ARN,
+            // `arn:aws:ecs:<region>:<account>:task/<cluster>/<task-id>`. So the replica id is the
+            // rest of the path, rather than one segment.
+            (Some("container"), Some(first)) => Ok(Self {
                 serverless: service.to_owned(),
-                container: Some(container.to_owned()),
+                container: Some(
+                    std::iter::once(first)
+                        .chain(split)
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                ),
             }),
             (None, None) => Ok(Self {
                 serverless: service.to_owned(),

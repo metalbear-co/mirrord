@@ -1,0 +1,545 @@
+{
+  "$schema": "https://raw.githubusercontent.com/bazel-contrib/rules_multitool/main/lockfile.schema.json",
+  "buildifier": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/bazelbuild/buildtools/releases/download/v10.2.0/buildifier-linux-arm64",
+        "sha256": "e33b41bdb36eca5dfa69647333f4f148272654b98cddcea12f38fac5ec0a00ff",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/bazelbuild/buildtools/releases/download/v10.2.0/buildifier-linux-amd64",
+        "sha256": "470844069d710d0b7740e55007071c63e4d00be89a833dce5d1a91790e84dc28",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/bazelbuild/buildtools/releases/download/v10.2.0/buildifier-darwin-arm64",
+        "sha256": "d9c9c3a2826d1d8f592a9d463e62aed7f4dcacc5ab48e8de6be53c420b34b971",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/bazelbuild/buildtools/releases/download/v10.2.0/buildifier-darwin-amd64",
+        "sha256": "9e78881e91266e3567ed6d590f6c19bb5cd8cfa7aa80c7e1b6e479264d1051b8",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/bazelbuild/buildtools/releases/download/v10.2.0/buildifier-windows-amd64.exe",
+        "sha256": "ae9b0632ff4bc56607b9c8512716b7fd63371387136005d25e94ec668f89361d",
+        "os": "windows",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "cargo-deny": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "cargo-deny-0.20.2-aarch64-unknown-linux-musl/cargo-deny"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz",
+        "sha256": "fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "cargo-deny-0.20.2-aarch64-apple-darwin/cargo-deny"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-apple-darwin.tar.gz",
+        "sha256": "248da7f581724e470071990c088ffc55c811981715f4cbdb258621fb79f8b7a6",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "cargo-deny-0.20.2-x86_64-apple-darwin/cargo-deny"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-pc-windows-msvc.tar.gz",
+        "sha256": "975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "cargo-deny-0.20.2-x86_64-pc-windows-msvc/cargo-deny.exe"
+      }
+    ]
+  },
+  "cargo-shear": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/Boshen/cargo-shear/releases/download/v1.14.1/cargo-shear-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "7b8c61cca4f2628cbc847ba4dfda37924b8dd2dba8ba19fe4107797f87e6b3ea",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "cargo-shear"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/Boshen/cargo-shear/releases/download/v1.14.1/cargo-shear-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "7b4cec5ec12e22717670721ace1edbd97a65cb9e08864466d292a3009bb85d1a",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "cargo-shear"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/Boshen/cargo-shear/releases/download/v1.14.1/cargo-shear-aarch64-apple-darwin.tar.gz",
+        "sha256": "925a8e005a4966ce1e3f63d70743dbc68dd16e3369eea9aa91cfcb3ba61727cf",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "cargo-shear"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/Boshen/cargo-shear/releases/download/v1.14.1/cargo-shear-x86_64-apple-darwin.tar.gz",
+        "sha256": "c414e63bdc08205c19b276456fc8ac5af6e33c3f2b40086a782fedb7c13e5567",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "cargo-shear"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/Boshen/cargo-shear/releases/download/v1.14.1/cargo-shear-x86_64-pc-windows-msvc.zip",
+        "sha256": "439a3c203c177b06c538e13cfb7260972738b9e9e8dc6433d4ace416cf40eb36",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "cargo-shear.exe"
+      }
+    ]
+  },
+  "helm": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://get.helm.sh/helm-v4.3.3-linux-arm64.tar.gz",
+        "sha256": "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "linux-arm64/helm"
+      },
+      {
+        "kind": "archive",
+        "url": "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz",
+        "sha256": "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "linux-amd64/helm"
+      },
+      {
+        "kind": "archive",
+        "url": "https://get.helm.sh/helm-v4.3.3-darwin-arm64.tar.gz",
+        "sha256": "f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "darwin-arm64/helm"
+      },
+      {
+        "kind": "archive",
+        "url": "https://get.helm.sh/helm-v4.3.3-darwin-amd64.tar.gz",
+        "sha256": "5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "darwin-amd64/helm"
+      },
+      {
+        "kind": "archive",
+        "url": "https://get.helm.sh/helm-v4.3.3-windows-amd64.zip",
+        "sha256": "ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "windows-amd64/helm.exe"
+      }
+    ]
+  },
+  "jq": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64",
+        "sha256": "8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
+        "sha256": "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-arm64",
+        "sha256": "2d75340ba57a4b4b4c8708a21c2dc8e958a48aaa8bba13b27f77f6e4c0eca07e",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-macos-amd64",
+        "sha256": "e94b266e3c26690550006abe63152b782280f4e14374accdf04cbde844f00bc0",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe",
+        "sha256": "a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627",
+        "os": "windows",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "kind": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-arm64",
+        "sha256": "20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64",
+        "sha256": "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-darwin-arm64",
+        "sha256": "0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-darwin-amd64",
+        "sha256": "5a99f26f57246dc9319dd294803313197a0f34d33c525b3ea8b655db5916ece0",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-windows-amd64",
+        "sha256": "4b22adaa135368c5a465d56bbd8e520cbea87272a06ca00b6078e7b81515c9fc",
+        "os": "windows",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "kubectl": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://dl.k8s.io/release/v1.37.4/bin/linux/arm64/kubectl",
+        "sha256": "266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl",
+        "sha256": "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://dl.k8s.io/release/v1.37.4/bin/darwin/arm64/kubectl",
+        "sha256": "8d1fa50cc2f7d4bce004a0fd91c3e4d25cb4f8af4ba72c0ca2f6087c594b4e70",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://dl.k8s.io/release/v1.37.4/bin/darwin/amd64/kubectl",
+        "sha256": "c05ca5243893c412800aae8f5fbec76408775bc4df5bff20c0d174cc8a51f410",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://dl.k8s.io/release/v1.37.4/bin/windows/amd64/kubectl.exe",
+        "sha256": "f167b827e2592ab050128d6d73c6d369fad6e6092b89c27ef1c48b923688acee",
+        "os": "windows",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "minikube": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-linux-arm64",
+        "sha256": "202f331cb677761c5aec81c58472d16d65707358b9f66226210be3fe3275b1c3",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-linux-amd64",
+        "sha256": "b738496da01be06bbaf80c688f57ce25acd3849fbb518155f3a88e03ef555aa4",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-darwin-arm64",
+        "sha256": "78ad8f2f3b35a81e9c2501b1a65961c1521aa4c76fbbe1b5409053db49e29bcd",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-darwin-amd64",
+        "sha256": "12247c653b6f1b58ac7bb634f6d1e31a1d33f7c63a6f99cbdaef160de15d2175",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-windows-amd64.exe",
+        "sha256": "776386465ded2cf610ae397fe302de32c44d12134b5ce7ce98ab05bd7713b360",
+        "os": "windows",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "ruff": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "884bfa9e9b31a667ae92354a9ed8726db026202dd7e4acc8796c705c288793e9",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "ruff-aarch64-unknown-linux-musl/ruff"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "f1be1196d663ca7cb4809fdb9fa1739987e6b4bde5a34b3b699d489199cdc212",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "ruff-x86_64-unknown-linux-musl/ruff"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-aarch64-apple-darwin.tar.gz",
+        "sha256": "85eeaf4bebec0a151e030f923096612a2a4eb6b55c676a8842f407ad2fac5ccf",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "ruff-aarch64-apple-darwin/ruff"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-apple-darwin.tar.gz",
+        "sha256": "bc02f80afc48d0ff3d07c1eab066901f5119283eda815a315ac0c6cfbfb604a3",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "ruff-x86_64-apple-darwin/ruff"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-pc-windows-msvc.zip",
+        "sha256": "e19951c2aaa3df1a94259d2f56e02e3e7eeffa4d275c094b559d1adf9dd0d7a1",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "ruff.exe"
+      }
+    ]
+  },
+  "starpls": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/withered-magic/starpls/releases/download/v0.1.22/starpls-linux-aarch64",
+        "sha256": "55877ec4c3ff03e1d90d59c76f69a3a144b6c29688747c8ac4d77993e2eef1ad",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/withered-magic/starpls/releases/download/v0.1.22/starpls-linux-amd64",
+        "sha256": "7c661cdde0d1c026665086d07523d825671e29056276681616bb32d0273c5eab",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/withered-magic/starpls/releases/download/v0.1.22/starpls-darwin-arm64",
+        "sha256": "675b7be4554e6c219b6774a6b814ec21061096e08ecdd8b8aeeaf3913eb20a4e",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/withered-magic/starpls/releases/download/v0.1.22/starpls-darwin-amd64",
+        "sha256": "97967f041d950c1055664a8f1afc36b01c6793b2fb3af488fd20139720d32131",
+        "os": "macos",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/withered-magic/starpls/releases/download/v0.1.22/starpls-windows-amd64.exe",
+        "sha256": "87626a4226ed2f3f0f9e573501731bbe225a53cf009df845ec547ee984a1857e",
+        "os": "windows",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "ty": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ty/releases/download/1.3.0/ty-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "4438e34587ae97ecf74f8b5f815a190edd4bcad4914e3ef9496d4f8cf3e4205e",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "ty-aarch64-unknown-linux-musl/ty"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ty/releases/download/1.3.0/ty-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "117063670da3369154612c5d6a3519d502b30a8329e4d9069224fb05395e2501",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "ty-x86_64-unknown-linux-musl/ty"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ty/releases/download/1.3.0/ty-aarch64-apple-darwin.tar.gz",
+        "sha256": "19aa0440f0c143d710f49f9eaed76c2c595c91022f56f8322ef4906bea30dee1",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "ty-aarch64-apple-darwin/ty"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ty/releases/download/1.3.0/ty-x86_64-apple-darwin.tar.gz",
+        "sha256": "57155186abc5128c9f026dc754a25a7960b3d4aaa3486d2dbe030c84e4d1f5d0",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "ty-x86_64-apple-darwin/ty"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/astral-sh/ty/releases/download/1.3.0/ty-x86_64-pc-windows-msvc.zip",
+        "sha256": "510d563c43348b9166f7ffd2db83910855f14867b5db00ef91a2ae5867cd862f",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "ty.exe"
+      }
+    ]
+  },
+  "typos": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "836dc050ba38f728ec8ed35ecb6d47d2959a8a6a9f22003c2dac0e08e605f7e6",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "typos"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "e9f7ad767336661a22b4977e929bdb8fef3d3d1ddb630e0cace651058e762681",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "typos"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-aarch64-apple-darwin.tar.gz",
+        "sha256": "a4877e9ec7062dcd4115a65184c31452dbdc59f06e42c81e13a2230710d92717",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "typos"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-apple-darwin.tar.gz",
+        "sha256": "5324d78ad8e0ee0579e515fdfb473c5730b5c76ebbc3da99832f5c48bd08e3b2",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "typos"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/crate-ci/typos/releases/download/v1.53.0/typos-v1.53.0-x86_64-pc-windows-msvc.zip",
+        "sha256": "275d91f4f695cd26a1f296154e4073ff1efbbe7ebbdd6d041ed5cd5dd96ebf1b",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "typos.exe"
+      }
+    ]
+  },
+  "vale": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/errata-ai/vale/releases/download/v3.30.0/vale_3.30.0_Linux_arm64.tar.gz",
+        "sha256": "0ca729cfa7bf51f92033c7524a1c8ec9dfe8f6636935de0dc87d8a77ff5b0584",
+        "os": "linux",
+        "cpu": "arm64",
+        "file": "vale"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/errata-ai/vale/releases/download/v3.30.0/vale_3.30.0_Linux_64-bit.tar.gz",
+        "sha256": "7405d6da97dc2484650a96fefad003f844ff968def2d7a816e6953f001ab4819",
+        "os": "linux",
+        "cpu": "x86_64",
+        "file": "vale"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/errata-ai/vale/releases/download/v3.30.0/vale_3.30.0_macOS_arm64.tar.gz",
+        "sha256": "c8680746aef073cbb35d84b4e56de5c0d62d03e6d8b7eb6335410c145731cfdc",
+        "os": "macos",
+        "cpu": "arm64",
+        "file": "vale"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/errata-ai/vale/releases/download/v3.30.0/vale_3.30.0_macOS_64-bit.tar.gz",
+        "sha256": "8e2f00a4b64a211b47ec97303c15cea6ded191d83baf3d548782194fbc4523fa",
+        "os": "macos",
+        "cpu": "x86_64",
+        "file": "vale"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/errata-ai/vale/releases/download/v3.30.0/vale_3.30.0_Windows_64-bit.zip",
+        "sha256": "83d386e01822990132e40cdaa7290f72dd06622b3198b49ebfcfc6ef915dcf6d",
+        "os": "windows",
+        "cpu": "x86_64",
+        "file": "vale.exe"
+      }
+    ]
+  }
+}

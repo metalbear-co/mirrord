@@ -5,9 +5,7 @@
 use mirrord_protocol::ClientMessage;
 use rstest::rstest;
 
-mod common;
-
-pub use common::*;
+use mirrord_layer_tests::*;
 
 /// Verify that mirrord ignores the temp dir with the SIP-patched binaries.
 #[rstest]
@@ -27,6 +25,7 @@ async fn tmp_dir_read_locally() {
             mirrord_protocol::file::CloseFileRequest { fd },
         )) => {
             assert_eq!(fd, 1);
+            intproxy.answer_file_close().await;
         }
         other => {
             panic!("unexpected message: {other:?}")

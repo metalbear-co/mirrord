@@ -17,9 +17,9 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-mirrord-protocol = { path = "../protocol" }
-mirrord-protocol-io = { path = "../protocol-io" }
-mirrord-command = { path = "../command", features = ["tokio"] }
+mirrord-protocol.workspace = true
+mirrord-protocol-io.workspace = true
+mirrord-command.workspace = true
 
 futures.workspace = true
 k8s-openapi.workspace = true
@@ -28,9 +28,9 @@ ipnet.workspace = true
 pnet_packet.workspace = true
 semver.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "process"] }
+tokio.workspace = true
 tracing.workspace = true
-tun = { workspace = true, features = ["async"] }
+tun.workspace = true
 rust-yaml.workspace = true
 
 [lib]

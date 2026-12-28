@@ -1,5 +1,7 @@
 use std::{ptr::null_mut, sync::LazyLock};
 
+#[cfg(target_os = "linux")]
+use frida_gum::interceptor::{InterceptorOptions, InterceptorScenario};
 use frida_gum::{
     Gum, Module, NativePointer, Process,
     interceptor::{Interceptor, InvocationContext, ProbeListener},
@@ -158,9 +160,33 @@ impl<'a> HookManager<'a> {
             .find_symbol_by_name(symbol)
             .ok_or_else(|| LayerError::NoSymbolName(symbol.to_owned()))?;
 
-        // on Go we use `replace_fast` since we don't use the original function.
+        self.replace_go_function(function, detour)
+    }
+
+    /// Replaces a Go function. Uses `replace_fast` since we don't use the original function.
+    #[cfg(target_os = "linux")]
+    fn replace_go_function(
+        &mut self,
+        function: NativePointer,
+        detour: *mut libc::c_void,
+    ) -> Result<NativePointer> {
+        // On x86-64, frida's long jump overwrites Go's `Syscall6` past its `syscall` instruction.
+        // Frida refuses that by default, because a thread that returns from the syscall would run
+        // the overwritten bytes. The main binary is hooked before the Go runtime starts, so no
+        // thread is there yet. A library is hooked right after `dlopen`, when a thread of its
+        // runtime could be, but without the hook mirrord would miss the library's syscalls.
+        let scenario = if cfg!(target_arch = "x86_64") {
+            InterceptorScenario::Offline
+        } else {
+            InterceptorScenario::Default
+        };
+
         self.interceptor
-            .replace_fast(function, NativePointer(detour))
+            .replace_fast_with_options(
+                function,
+                NativePointer(detour),
+                InterceptorOptions::default().with_scenario(scenario),
+            )
             .map_err(Into::into)
     }
 
@@ -209,10 +235,7 @@ impl<'a> HookManager<'a> {
             .find_symbol_by_name(symbol)
             .ok_or_else(|| LayerError::NoSymbolName(symbol.to_owned()))?;
 
-        // on Go we use `replace_fast` since we don't use the original function.
-        self.interceptor
-            .replace_fast(function, NativePointer(detour))
-            .map_err(Into::into)
+        self.replace_go_function(function, detour)
     }
 }
 

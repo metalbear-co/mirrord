@@ -11,9 +11,7 @@ use mirrord_protocol::{
 };
 use rstest::rstest;
 
-mod common;
-
-pub use common::*;
+use mirrord_layer_tests::*;
 
 /// Regression test for outgoing Unix pathname address lengths. The C app calls
 /// `connect(2)` with an exact length, a padded `sockaddr_un`, and PHP's
@@ -22,6 +20,9 @@ pub use common::*;
 /// logical address length to retain the final path byte. The fourth uses libuv's
 /// 255-byte length, which is larger than `sockaddr_storage` and used to overflow
 /// the layer's stack.
+///
+/// Before those, the app checks that `bind(2)` and `connect(2)` with a null address fail with
+/// the same error as without mirrord instead of crashing in the layer.
 #[rstest]
 #[tokio::test]
 async fn unix_connect_addrlen_normalizes_pathname(

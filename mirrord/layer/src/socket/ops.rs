@@ -153,12 +153,7 @@ fn bind_similar_address(
 
 /// Checks if given TCP port needs to be ignored based on ports logic
 fn is_ignored_tcp_port(addr: &SocketAddr, config: &IncomingConfig) -> bool {
-    let mapped_port = crate::setup()
-        .incoming_config()
-        .port_mapping
-        .get_by_left(&addr.port())
-        .copied()
-        .unwrap_or_else(|| addr.port());
+    let mapped_port = crate::setup().remote_incoming_port(addr.port());
 
     let have_whitelist_and_port_is_not_whitelisted = config
         .ports
@@ -178,7 +173,7 @@ pub(super) fn bind(
     raw_address: *const sockaddr,
     address_length: socklen_t,
 ) -> Detour<i32> {
-    let requested_address = SocketAddr::try_from_raw(raw_address, address_length)?;
+    let requested_address = unsafe { SocketAddr::try_from_raw(raw_address, address_length) }?;
     let requested_port = requested_address.port();
     let incoming_config = crate::setup().incoming_config();
     let mut socket = {
@@ -355,12 +350,7 @@ pub(super) fn listen(sockfd: RawFd, backlog: c_int) -> Detour<i32> {
                 Err(error)?
             }
 
-            let mapped_port = setup
-                .incoming_config()
-                .port_mapping
-                .get_by_left(&requested_address.port())
-                .copied()
-                .unwrap_or_else(|| requested_address.port());
+            let mapped_port = setup.remote_incoming_port(requested_address.port());
 
             // A close on another thread can still be sending the `PortUnsubscribe` of an earlier
             // listener on the same address. The intproxy must get that request first, or it loses
@@ -427,9 +417,9 @@ pub(super) fn connectx(
     socket: RawFd,
     endpoints: *const sa_endpoints_t,
     associd: sae_associd_t,
-    flags: c_uint,
-    iov: *const iovec,
-    iovcnt: c_uint,
+    _flags: c_uint,
+    _iov: *const iovec,
+    _iovcnt: c_uint,
     len: *mut size_t,
     connid: *mut sae_connid_t,
 ) -> Detour<ConnectResult> {
@@ -519,7 +509,7 @@ pub(super) fn connect(
     raw_address: *const sockaddr,
     address_length: socklen_t,
 ) -> Detour<ConnectResult> {
-    let remote_address = SockAddr::try_from_raw(raw_address, address_length)?;
+    let remote_address = unsafe { SockAddr::try_from_raw(raw_address, address_length) }?;
     let connect_fn = |layer_address: SockAddr| -> ConnectResult {
         unsafe { FN_CONNECT(sockfd, layer_address.as_ptr(), layer_address.len()) }.into()
     };
@@ -738,48 +728,61 @@ pub(super) fn fcntl(orig_fd: c_int, cmd: c_int, fcntl_fd: i32) -> Result<(), Hoo
 ///
 /// Indicates that we're switching the `fd` from [`SOCKETS`] to [`OPEN_FILES`] (or vice-versa).
 ///
-/// We need this to properly handle some cases in [`fcntl`], [`dup2_detour`], and [`dup3_detour`].
+/// We need this to properly handle some cases in [`fcntl`], [`dup2_detour`], and `dup3_detour`.
 /// Extra relevant for node on macos.
 #[mirrord_layer_macro::instrument(level = "trace", ret)]
 pub(super) fn dup<const SWITCH_MAP: bool>(fd: c_int, dup_fd: i32) -> Result<(), HookError> {
-    // The copy can go on an fd that is still in `OPEN_FILES`: with `dup2` or `dup3` onto a remote
-    // file, or when the layer did not see the close of an earlier fd with the same number. Then the
-    // old `RemoteFile` can be dropped, which sends its close request, and a `fork` must not split
-    // that, see [`CLOSE_FORK_LOCK`].
+    // The copy can go on an fd that is still in `SOCKETS` or `OPEN_FILES`: with `dup2` or `dup3`
+    // onto a socket or a remote file, or when the layer did not see the close of an earlier fd with
+    // the same number. Then the old socket or `RemoteFile` can be released, which sends its close
+    // requests (`PortUnsubscribe`, ...), and a `fork` must not split that, see [`CLOSE_FORK_LOCK`].
+    //
+    // Each map is checked in its own statement, so that its guard is released before the next lock:
+    // the block below locks `SOCKETS` before `OPEN_FILES`.
+    let replaces_socket = SOCKETS.lock()?.contains_key(&dup_fd);
     let replaces_remote_file = OPEN_FILES.lock()?.contains_key(&dup_fd);
-    let _fork_guard = replaces_remote_file.then(|| {
+    let _fork_guard = (replaces_socket || replaces_remote_file).then(|| {
         CLOSE_FORK_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     });
 
-    // The block gives back the replaced remote file, so that it is dropped after the `SOCKETS` and
-    // `OPEN_FILES` guards (see [`OPEN_FILES`]).
-    let replaced_file = {
+    // The block gives back the replaced socket and remote file, so that they are released after the
+    // `SOCKETS` and `OPEN_FILES` guards (see [`OPEN_FILES`]).
+    let (replaced_socket, replaced_file) = {
         let mut sockets = SOCKETS.lock()?;
         if let Some(socket) = sockets.get(&fd).cloned() {
-            sockets.insert(dup_fd as RawFd, socket);
+            let replaced_socket = sockets.insert(dup_fd as RawFd, socket);
 
-            if SWITCH_MAP {
+            let replaced_file = if SWITCH_MAP {
                 OPEN_FILES.lock()?.remove(&dup_fd)
             } else {
                 None
-            }
+            };
+
+            (replaced_socket, replaced_file)
         } else {
             let mut open_files = OPEN_FILES.lock()?;
             match open_files.get(&fd).cloned() {
                 Some(file) => {
-                    if SWITCH_MAP {
-                        sockets.remove(&dup_fd);
-                    }
+                    let replaced_socket = SWITCH_MAP.then(|| sockets.remove(&dup_fd)).flatten();
 
-                    open_files.insert(dup_fd as RawFd, file)
+                    (replaced_socket, open_files.insert(dup_fd as RawFd, file))
                 }
-                None => None,
+                // The kernel replaced `dup_fd` with a copy of an fd the layer doesn't manage, so
+                // whatever the layer tracked under `dup_fd` is gone.
+                None if SWITCH_MAP => (sockets.remove(&dup_fd), open_files.remove(&dup_fd)),
+                None => (None, None),
             }
         }
     };
+    // Dropped, not closed with `RemoteFile::close`: like the kernel's, the close of the replaced
+    // fd is silent, and `dup2`/`dup3` don't report its errors.
     drop(replaced_file);
+
+    if let Some(socket) = replaced_socket {
+        release_socket(socket);
+    }
 
     Ok(())
 }
@@ -822,7 +825,7 @@ fn remote_hostname_string() -> Detour<CString> {
 
     let ReadFileResponse { bytes, .. } = file::ops::RemoteFile::remote_read(fd, 256)?;
 
-    let _ = file::ops::RemoteFile::remote_close(fd).inspect_err(|fail| {
+    let _ = file::ops::remote_close(fd).inspect_err(|fail| {
         trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!")
     });
 
@@ -940,7 +943,7 @@ pub(super) fn read_remote_resolv_conf() -> Detour<Vec<u8>> {
 
     let ReadFileResponse { bytes, .. } = file::ops::RemoteFile::remote_read(fd, 4096)?;
 
-    let _ = file::ops::RemoteFile::remote_close(fd).inspect_err(|fail| {
+    let _ = file::ops::remote_close(fd).inspect_err(|fail| {
         trace!("Leaking remote file fd (should be harmless) due to {fail:#?}!")
     });
 
@@ -1089,7 +1092,7 @@ pub(super) fn send_to(
     raw_destination: *const sockaddr,
     destination_length: socklen_t,
 ) -> Detour<isize> {
-    let destination = SockAddr::try_from_raw(raw_destination, destination_length)?;
+    let destination = unsafe { SockAddr::try_from_raw(raw_destination, destination_length) }?;
     trace!("destination {:?}", destination.as_socket());
 
     let user_socket_info = SOCKETS
@@ -1181,7 +1184,7 @@ pub(super) fn sendmsg(
         .then(|| {
             let raw_destination = unsafe { *raw_message_header }.msg_name as *const libc::sockaddr;
             let destination_length = unsafe { *raw_message_header }.msg_namelen;
-            SockAddr::try_from_raw(raw_destination, destination_length)
+            unsafe { SockAddr::try_from_raw(raw_destination, destination_length) }
         })
         .bypass(Bypass::EmptyOption)??;
 
@@ -1482,4 +1485,13 @@ pub(super) fn getifaddrs() -> HookResult<*mut libc::ifaddrs> {
     }
 
     Ok(original_head)
+}
+
+/// Drops the layer's handle on `socket`, and sends its close requests (`PortUnsubscribe`, ...)
+/// if no other fd refers to it. Call it after releasing the `SOCKETS` guard.
+/// This function makes me weep.
+pub(crate) fn release_socket(socket: Arc<UserSocket>) {
+    if let Some(socket) = Arc::into_inner(socket) {
+        socket.close();
+    }
 }

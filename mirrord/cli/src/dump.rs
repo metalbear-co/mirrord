@@ -1,4 +1,4 @@
-use std::{convert::Infallible, fmt, ops::Not, time::Duration};
+use std::{fmt, ops::Not, time::Duration};
 
 use bytes::Bytes;
 use futures::{
@@ -25,7 +25,7 @@ use crate::{
     CliError,
     connection::{ConnectData, create_and_connect},
     data::UserData,
-    error::CliResult,
+    error::{CliResult, LocalShareError},
 };
 
 /// Implements the `mirrord dump` command.
@@ -44,6 +44,9 @@ pub async fn dump_command(
     let mut cfg_context = ConfigContext::default().override_envs(args.params.as_env_vars());
 
     let mut config = crate::util::resolve_layer_config(&mut cfg_context).await?;
+    if config.share {
+        return Err(LocalShareError::UnsupportedCommand("dump").into());
+    }
 
     let mut progress = ProgressTracker::from_env("mirrord dump");
     let mut analytics = AnalyticsReporter::new(
@@ -122,12 +125,12 @@ pub enum DumpSessionError {
 }
 
 /// Subscribes to mirror traffic on the given ports and prints it to stdout,
-/// until the agent connection is lost.
+/// until the agent connection is lost. It returns only with the error that ended the session.
 async fn dump_session(
     client: MirrordClient,
     ports: Vec<u16>,
     progress: &mut ProgressTracker,
-) -> Result<Infallible, DumpSessionError> {
+) -> Result<(), DumpSessionError> {
     let mut logs = client.subscribe_logs().await?;
 
     let mut incoming = SelectAll::new();

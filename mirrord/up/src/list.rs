@@ -18,12 +18,16 @@ use mirrord_config::{
     config::EnvKey,
     target::{Target, TargetFileConfig},
 };
+use mirrord_debug_hold::{LINE_VERSION, Trigger};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     UpError,
-    config::{ModeConfig, RunType, ServiceMode, SpecifiedTarget, TargetConfig, UpConfig},
+    config::{
+        ModeConfig, RunType, ServiceMode, SpecifiedTarget, TargetConfig, UpConfig,
+        config_patch_setting,
+    },
     kube_context::UpKubeContext,
 };
 
@@ -44,6 +48,19 @@ pub struct UpListing {
     key: String,
     /// Sorted by name, so the output is stable between runs.
     services: Vec<ListedService>,
+    /// What `mirrord up --debug` does in this CLI.
+    debug: DebugSupport,
+}
+
+/// What `mirrord up --debug` does in this CLI, for an extension to choose its own part by, rather
+/// than by a version number.
+#[derive(Debug, Serialize)]
+struct DebugSupport {
+    /// The `v` of the `debug-hold`, `debug-hold-ended` and `debug-plan` lines it prints.
+    hold_line: u32,
+    /// What can hold a debugged program: `process`, and `runtime` for the .NET runtime's startup
+    /// pause on a diagnostic port `up` serves, so the extension adds no port of its own.
+    triggers: [Trigger; 2],
 }
 
 #[derive(Debug, Serialize)]
@@ -57,7 +74,12 @@ struct ListedService {
     mode_name: Arc<str>,
     target: ListedTarget,
     /// The kube context `mirrord up` would use for this service, its `config_patch` included.
+    /// `None` under an operator login, where no kube context is used.
     context: Option<Arc<str>>,
+    /// The host of the operator login the service runs through, when one is selected. Left out
+    /// otherwise, so a listing without a login is unchanged for older extensions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operator: Option<Arc<str>>,
     run: ListedRun,
 }
 
@@ -123,8 +145,15 @@ impl UpListing {
                     mode: ModeConfig::named(&config.modes, &service.default_mode)?.incoming(),
                     mode_name: service.default_mode.clone(),
                     target: ListedTarget::of(&service.target, service.config_patch.as_ref()),
-                    context: patched_context(service.config_patch.as_ref())
-                        .unwrap_or_else(|| up_context.get_context(service.context.clone())),
+                    // The patch's `kube_context` wins over `--context`, the service's own and
+                    // `common.context`, as in `mirrord up`.
+                    context: config_patch_setting::<String>(
+                        service.config_patch.as_ref(),
+                        "kube_context",
+                    )
+                    .map(|context| context.map(Arc::from))
+                    .unwrap_or_else(|| up_context.get_context(service.context.clone())),
+                    operator: None,
                     run: ListedRun {
                         r#type: service.run.r#type.clone(),
                         command: service.run.command.clone(),
@@ -140,7 +169,22 @@ impl UpListing {
             config_path: dunce::canonicalize(config_path)?,
             key: key.as_str().to_owned(),
             services,
+            debug: DebugSupport {
+                hold_line: LINE_VERSION,
+                triggers: [Trigger::Process, Trigger::Runtime],
+            },
         })
+    }
+
+    /// The listing as `mirrord up` runs it under the operator login to `host`: every service goes
+    /// through that operator, and no kube context is used.
+    pub fn through_operator_login(mut self, host: &str) -> Self {
+        let host = Arc::<str>::from(host);
+        for service in &mut self.services {
+            service.context = None;
+            service.operator = Some(host.clone());
+        }
+        self
     }
 
     /// The listing for people to read, as `mirrord up list` prints it: the up file and key, then
@@ -195,28 +239,17 @@ impl ListedService {
         if self.run.pre_command.is_empty().not() {
             rows.push(("before", shown_words(&self.run.pre_command)));
         }
-        rows.push((
-            "context",
-            self.context
-                .as_deref()
-                .unwrap_or("current kubeconfig context")
-                .to_owned(),
-        ));
+        rows.push(match &self.operator {
+            Some(host) => ("operator", host.to_string()),
+            None => (
+                "context",
+                self.context
+                    .as_deref()
+                    .unwrap_or("current kubeconfig context")
+                    .to_owned(),
+            ),
+        });
         rows
-    }
-}
-
-/// The kube context a service's `config_patch` sets: `Some(None)` for one it clears, and `None`
-/// when it leaves it alone.
-///
-/// `mirrord up` merges the patch after it picks the context, so the patch wins over `--context`,
-/// the service's own and `common.context`.
-fn patched_context(patch: Option<&Value>) -> Option<Option<Arc<str>>> {
-    match patch?.get("kube_context")? {
-        Value::String(context) => Some(Some(Arc::from(context.as_str()))),
-        Value::Null => Some(None),
-        // Not a context at all: `mirrord up` refuses the patch when the service runs.
-        _ => None,
     }
 }
 
@@ -233,6 +266,7 @@ impl ListedTarget {
             TargetConfig::Specified(SpecifiedTarget {
                 path: Some(path),
                 namespace,
+                ..
             }) => Self::Path {
                 path: path.to_string(),
                 namespace: namespace.clone(),
@@ -240,6 +274,7 @@ impl ListedTarget {
             TargetConfig::Specified(SpecifiedTarget {
                 path: None,
                 namespace,
+                ..
             }) => Self::Inferred {
                 namespace: namespace.clone(),
             },
@@ -256,7 +291,9 @@ impl ListedTarget {
         json_patch::merge(&mut merged, patch);
         let (path, namespace) = match serde_json::from_value(merged) {
             Ok(TargetFileConfig::Simple(path)) => (path, None),
-            Ok(TargetFileConfig::Advanced { path, namespace }) => (path, namespace),
+            Ok(TargetFileConfig::Advanced {
+                path, namespace, ..
+            }) => (path, namespace),
             Err(_) => return unpatched,
         };
         let namespace = namespace.map(Arc::from);
@@ -411,7 +448,11 @@ mod tests {
                             "pre_command": []
                         }
                     }
-                ]
+                ],
+                "debug": {
+                    "hold_line": 2,
+                    "triggers": ["process", "runtime"]
+                }
             })
         );
     }
@@ -441,6 +482,37 @@ mod tests {
         assert_eq!(
             serde_json::to_value(listing).expect("the listing is JSON")["services"][0]["context"],
             expected
+        );
+    }
+
+    /// Under an operator login, each service names the login's operator and no kube context:
+    /// the run uses none. The `operator` field is new and only there under a login, so older
+    /// extensions reading a listing without a login see the shape they know.
+    #[test]
+    fn under_an_operator_login_services_list_the_operator_and_no_context() {
+        let (_directory, config_path) = up_file(include_str!("testdata/list-context.yaml"));
+        let key = EnvKey::Provided("gabriela".to_owned());
+        let config = load_up_config(&config_path, &key).expect("load the up file");
+        let listing = UpListing::new(&config, &config_path, &key, Some(Arc::from("flag")))
+            .expect("list the up file");
+
+        let plain = serde_json::to_value(&listing).expect("the listing is JSON");
+        assert_eq!(plain["services"][0]["context"], "flag");
+        assert!(plain["services"][0].get("operator").is_none(), "{plain}");
+
+        let listing = listing.through_operator_login("mirrord.corp.example.com");
+        let logged_in = serde_json::to_value(&listing).expect("the listing is JSON");
+        assert_eq!(logged_in["services"][0]["context"], serde_json::Value::Null);
+        assert_eq!(
+            logged_in["services"][0]["operator"],
+            "mirrord.corp.example.com"
+        );
+        assert!(
+            listing
+                .render()
+                .contains("operator  mirrord.corp.example.com"),
+            "{}",
+            listing.render()
         );
     }
 

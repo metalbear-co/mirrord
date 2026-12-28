@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use http::StatusCode;
 use mirrord_config::target::Target;
 use mirrord_operator::{
     client::{
@@ -25,14 +26,18 @@ use mirrord_operator::{
             TreeListing, UpgradedConnection, pack_changes,
         },
     },
-    crd::preview::{PreviewSyncConfig, PreviewSyncEntry, PreviewSyncInstall},
+    crd::preview::{
+        PreviewSyncConfig, PreviewSyncEntry, PreviewSyncPrepare, PreviewSyncRestart, PreviewSyncRun,
+    },
     sync::{
-        AppReport, InstallReport, InstallState, ManifestPath, PushMode, RejectReason, SidecarState,
+        AppReport, ManifestPath, PrepareReport, PrepareState, PushMode, RejectReason, SidecarState,
         SupervisorReport, UnpairReason, rules::IgnoreRules,
     },
 };
 use mirrord_progress::{Progress, ProgressTracker};
-use mirrord_up::{InstallConfig, RunType, SubprocessCfg, SyncEntry};
+use mirrord_up::{
+    AutoscaleOrigin, PrepareConfig, SubprocessCfg, SyncEntry, SyncRestart, SyncRunConfig,
+};
 use notify::{
     EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{MetadataKind, ModifyKind},
@@ -69,7 +74,7 @@ pub(super) struct ServiceSync {
 impl ServiceSync {
     /// The code sync of `service`, or `None` when it has no `sync`.
     ///
-    /// Translates each `sync.install.on_change` glob into the container, under the `remote` of
+    /// Translates each `sync.prepare.triggered_by` glob into the container, under the `remote` of
     /// the entry whose `local` holds it, and refuses the settings that a sync preview can't run,
     /// before anything changes in the cluster.
     pub(super) fn of_service(service: &SubprocessCfg) -> CliResult<Option<Self>> {
@@ -78,22 +83,10 @@ impl ServiceSync {
         };
 
         // A Windows tree has no Unix permissions, so a push would drop the executable bit of
-        // every script, and the translated `on_change` globs would hold `\`, which the pod
+        // every script, and the translated `triggered_by` globs would hold `\`, which the pod
         // doesn't read as a separator.
         if cfg!(windows) {
             return Err(CliError::PreviewSyncOnWindows);
-        }
-
-        // Without a command of its own, the preview runs `run.command`, which `mirrord up` runs
-        // with `mirrord container`, or after `run.pre_command`, on the developer's machine.
-        if sync.run.command.is_none() {
-            if service.run.r#type == RunType::Container {
-                return Err(CliError::PreviewSyncContainerRun);
-            }
-
-            if service.run.pre_command.is_empty().not() {
-                return Err(CliError::PreviewSyncPreCommand);
-            }
         }
 
         // A session that starts idle has no pod to push into, and the pod that the first request
@@ -107,36 +100,59 @@ impl ServiceSync {
         if preview.replicas != 1 {
             return Err(CliError::PreviewSyncReplicas(preview.replicas));
         }
+        // `common.preview.autoscale` speaks for every service, so a sync service drops it (see
+        // `prepare_service`); only the service's own setting is a conflict the user has to fix.
+        if preview.autoscale_range().is_some()
+            && service.autoscale_origin == Some(AutoscaleOrigin::Service)
+        {
+            return Err(CliError::PreviewSyncAutoscale);
+        }
 
         // A CronJob creates its pods on a schedule, after the CLI has pushed.
         if matches!(service.config.target.path, Some(Target::CronJob(_))) {
             return Err(CliError::PreviewSyncCronJobTarget);
         }
 
-        let install = match &sync.install {
+        let prepare = match &sync.prepare {
             None => None,
-            Some(InstallConfig {
+            Some(PrepareConfig {
                 command,
                 directory,
-                on_change,
+                triggered_by,
                 persist,
             }) => {
-                let on_change = on_change
+                let triggered_by = triggered_by
                     .iter()
                     .map(|glob| {
-                        container_glob(glob, &sync.files)
-                            .ok_or_else(|| CliError::PreviewSyncOnChangeOutsideLocal(glob.clone()))
+                        container_glob(glob, &sync.files).ok_or_else(|| {
+                            CliError::PreviewSyncTriggeredByOutsideLocal(glob.clone())
+                        })
                     })
                     .collect::<CliResult<_>>()?;
 
-                Some(PreviewSyncInstall {
+                Some(PreviewSyncPrepare {
                     command: command.clone(),
-                    on_change,
+                    triggered_by,
                     persist: persist.clone(),
                     working_dir: directory.clone(),
                 })
             }
         };
+
+        let run = sync.run.as_ref().map(
+            |SyncRunConfig {
+                 command,
+                 directory,
+                 restart,
+             }| PreviewSyncRun {
+                command: command.clone(),
+                working_dir: directory.clone(),
+                restart: match restart {
+                    SyncRestart::OnPrepare => PreviewSyncRestart::OnPrepare,
+                    SyncRestart::OnSync => PreviewSyncRestart::OnSync,
+                },
+            },
+        );
 
         let config = PreviewSyncConfig {
             entries: sync
@@ -146,14 +162,8 @@ impl ServiceSync {
                     remote: entry.remote.clone(),
                 })
                 .collect(),
-            run_command: sync
-                .run
-                .command
-                .clone()
-                .unwrap_or_else(|| service.run.command.clone()),
-            working_dir: sync.run.directory.clone(),
-            install,
-            restart_on_change: sync.restart_on_change,
+            prepare,
+            run,
         };
         config.check()?;
 
@@ -204,9 +214,19 @@ fn lexically_normal(path: &Path) -> PathBuf {
     normal
 }
 
+/// What tells the CLI that the preview pod is done with a push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandledBy {
+    /// The supervisor that `spec.sync.run` starts reports it.
+    Supervisor,
+
+    /// Nothing in the pod reports it, so a push counts once the volume holds it.
+    Volume,
+}
+
 /// What the sync of a session did so far, which `mirrord preview sync` reads while it waits for the
 /// session, to tell progress from a stall.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct SyncActivity {
     /// The generation that the first push since the operator paired the CLI with the preview
     /// pod made, once the volume holds it. A new pairing can reach a new volume, such as an
@@ -216,38 +236,52 @@ pub(super) struct SyncActivity {
     /// Whether the sync does work whose length the CLI can't predict, during which no creation
     /// timeout runs: the sidecar waits for the code volume or copies the image's files to it,
     /// the CLI lists, hashes or packs the trees of a push, the push is being sent or applied, or
-    /// the install runs.
+    /// `prepare` runs.
     pub(super) busy: bool,
 
-    /// Counts the reports of progress: a new state of the sidecar, of the install or of the app,
+    /// Counts the reports of progress: a new state of the sidecar, of `prepare` or of the app,
     /// a new handled push, and every applied push. A failed restart of the app isn't progress,
     /// because the supervisor retries it for as long as the app fails to start.
     pub(super) progress: u64,
 
-    /// The generation of the last push that the preview pod's supervisor acted on, from its last
-    /// report. Once it reaches `first_push`, the supervisor is done with the first push.
+    /// The generation of the last push that the preview pod acted on: from the supervisor's last
+    /// report, or, in a pod without a supervisor, the last push that the volume holds. Once it
+    /// reaches `first_push`, the pod is done with the first push.
     pub(super) handled: Option<u64>,
 
-    /// Whether the supervisor's last report says that the last install failed.
-    pub(super) install_failed: bool,
+    /// Whether the supervisor's last report says that the last `prepare` failed.
+    pub(super) prepare_failed: bool,
 
     /// Whether the operator unpaired the CLI because a `mirrord exec` session paused the
     /// preview, so the preview pod applies no push until that session ends.
     pub(super) paused: bool,
+
+    /// The operator's answer that the sync isn't ready yet (see [`Stop::NotReady`]) while it is
+    /// the latest thing the operator answered, so that a start that times out says why. A
+    /// connection the operator takes, or a failure of another kind, clears it.
+    pub(super) not_ready: Option<String>,
 }
 
 /// Opens a sync connection of the session, as many times as the sync needs one. A failure says
-/// whether a new connection may succeed ([`Stop::Disconnected`]) or not ([`Stop::Fatal`]).
+/// whether a new connection may succeed ([`Stop::Disconnected`], [`Stop::NotReady`]) or not
+/// ([`Stop::Fatal`]).
 pub(super) type Connect<S> = Box<
     dyn FnMut() -> Pin<Box<dyn Future<Output = Result<PreviewSyncConnection<S>, Stop>> + Send>>
         + Send,
 >;
 
-/// The first wait before `--watch` connects again after the connection to the operator broke.
-const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+/// The first wait before connecting again under `--watch` (and `mirrord preview wake`) after the
+/// connection to the operator broke.
+pub(super) const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
-/// The longest wait before `--watch` connects again, which the wait doubles up to.
-const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+/// How often the sync asks again while the operator answers that it isn't ready yet (see
+/// [`Stop::NotReady`]). A fixed poll, not the growing wait of a broken connection: the answer
+/// usually clears a few seconds after the session is created, and the creation timeout (60 s by
+/// default) has to leave room for more than a handful of attempts.
+const NOT_READY_POLL: Duration = Duration::from_secs(2);
+
+/// The longest wait before connecting again, which the wait doubles up to.
+pub(super) const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 
 /// The code sync of one service of `mirrord preview sync`: connects to the session's `sync`
 /// websocket, pushes the service's `sync` entries whenever the operator pairs the connection with
@@ -256,7 +290,10 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 /// A push that fails with an I/O error is retried once, with a new connection and a full push,
 /// and a rejection that would repeat fails the sync right away. A broken connection to the
 /// operator is retried once too, and under `--watch` again and again, with a growing wait, for as
-/// long as the run lasts. The one retry becomes available again once a push is applied.
+/// long as the run lasts. A connection that the operator answers with "not ready yet" (a 503
+/// `Status`), such as a multi-cluster primary whose default cluster has no copy of the preview for
+/// a moment, is made again every [`NOT_READY_POLL`] in every mode, which the creation timeout
+/// bounds during the start. The one retry becomes available again once a push is applied.
 ///
 /// `S` is the stream under the connection's websocket, which tests replace.
 pub(super) struct SyncDriver<S> {
@@ -270,7 +307,13 @@ pub(super) struct SyncDriver<S> {
     watcher: Option<TreeWatcher>,
 
     activity: watch::Sender<SyncActivity>,
-    progress: ProgressTracker,
+
+    /// The CLI gives the driver the initial sync task for its messages. With `--watch`, it
+    /// switches to the service's watch task once all previews have started.
+    progress_rx: watch::Receiver<ProgressTracker>,
+
+    /// What tells the CLI that the preview pod is done with a push.
+    handled_by: HandledBy,
 
     /// The id of the next push. The ids of one CLI start at a random number, so that they
     /// don't repeat the ids of an earlier CLI, whose pushes the operator and the sidecar may
@@ -344,6 +387,11 @@ pub(super) enum Stop {
     /// The connection to the operator broke, or couldn't be made.
     Disconnected(Box<CliError>),
 
+    /// The operator answered that what the sync needs isn't there yet (503 with a `Status` body),
+    /// such as a multi-cluster primary whose default cluster has no copy of the preview for a
+    /// moment after the session was created. Connecting again is how the sync waits for it.
+    NotReady(Box<CliError>),
+
     /// A failure that a retry may not repeat: the sidecar failed to apply a push with an I/O
     /// error or wasn't ready for it, or the CLI couldn't list or pack a tree.
     Transient(Box<CliError>),
@@ -370,41 +418,68 @@ impl From<PreviewSyncError> for Stop {
 }
 
 impl From<OperatorApiError> for Stop {
-    /// Why connecting to the operator failed with `error`. A 4xx answer refuses what no new
-    /// connection changes: a session that is gone (404) or that doesn't run (409), a user without
-    /// a certificate, a license or a seat that the operator refuses, or a role without
-    /// `previews/sync`. Retrying those would only hide the reason, and during the start it would
-    /// count as no progress, so the start would fail with a timeout. A request timeout (408) and a
-    /// rate limit (429) may pass, as may every other failure, such as an operator that restarts.
+    /// Why connecting to the operator failed with `error`. Retrying a refusal (see [`refused`])
+    /// would only hide the reason, and during the start it would count as no progress, so the
+    /// start would fail with a timeout.
     fn from(error: OperatorApiError) -> Self {
-        let refused = matches!(
-            &error,
-            OperatorApiError::KubeError {
-                error: kube::Error::Api(status),
-                ..
-            } if (400..500).contains(&status.code) && !matches!(status.code, 408 | 429)
-        );
+        let refused = refused(&error);
+        let not_ready = not_ready(&error);
 
         let error = Box::new(error.into());
         if refused {
             Stop::Fatal(error)
+        } else if not_ready {
+            Stop::NotReady(error)
         } else {
             Stop::Disconnected(error)
         }
     }
 }
 
+/// Whether the operator answered that the sync isn't ready yet: a 503 with a `Status` body. The
+/// API server answers a plain-text 503 itself while the operator's pod restarts or its APIService
+/// has no endpoints, which reaches the CLI as a bare refused upgrade and is a broken connection
+/// like any other.
+fn not_ready(error: &OperatorApiError) -> bool {
+    matches!(
+        error,
+        OperatorApiError::KubeError {
+            error: kube::Error::Api(status),
+            ..
+        } if status.code == StatusCode::SERVICE_UNAVAILABLE.as_u16()
+    )
+}
+
+/// Whether opening a preview's websocket failed with an answer that no new connection changes.
+/// A 4xx answer refuses it: a session that is gone (404) or that doesn't run (409), a user without
+/// a certificate, a license or a seat that the operator refuses, or a role without the
+/// subresource. A request timeout (408) and a rate limit (429) may pass, as may every other
+/// failure, such as an operator that restarts.
+pub(super) fn refused(error: &OperatorApiError) -> bool {
+    matches!(
+        error,
+        OperatorApiError::KubeError {
+            error: kube::Error::Api(status),
+            ..
+        } if StatusCode::from_u16(status.code).is_ok_and(|code| code.is_client_error()
+            && code != StatusCode::REQUEST_TIMEOUT
+            && code != StatusCode::TOO_MANY_REQUESTS)
+    )
+}
+
 impl SyncDriver<UpgradedConnection> {
     /// The driver of the sync of the session `name` in `namespace`, which pushes `entries`, the
-    /// service's `sync` entries in the order of the session's `spec.sync`. With `watch_files`, it
-    /// creates the watcher here, and each listing then watches the directories that it reads.
+    /// service's `sync` entries in the order of the session's `spec.sync`, into a pod that reports
+    /// on a push as `handled_by` says. With `watch_files`, it creates the watcher here, and each
+    /// listing then watches the directories that it reads.
     pub(super) fn new(
         operator_api: Arc<OperatorApi<MaybeClientCert>>,
         namespace: String,
         name: String,
         entries: Vec<SyncEntry>,
+        handled_by: HandledBy,
         watch_files: bool,
-        progress: ProgressTracker,
+        progress_rx: watch::Receiver<ProgressTracker>,
     ) -> CliResult<(Self, watch::Receiver<SyncActivity>)> {
         let connect: Connect<UpgradedConnection> = Box::new(move || {
             let operator_api = operator_api.clone();
@@ -418,7 +493,13 @@ impl SyncDriver<UpgradedConnection> {
             })
         });
 
-        Self::with_connect(connect, entries.into(), watch_files, progress)
+        Self::with_connect(
+            connect,
+            entries.into(),
+            handled_by,
+            watch_files,
+            progress_rx,
+        )
     }
 }
 
@@ -426,8 +507,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     fn with_connect(
         connect: Connect<S>,
         entries: Arc<[SyncEntry]>,
+        handled_by: HandledBy,
         watch_files: bool,
-        progress: ProgressTracker,
+        progress_rx: watch::Receiver<ProgressTracker>,
     ) -> CliResult<(Self, watch::Receiver<SyncActivity>)> {
         // `mirrord-up.yaml` can name an entry's directory through `..` or a symlink, but the
         // FSEvents watcher of macOS reports each path as it is on disk, and `Changes::merge`
@@ -452,7 +534,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             connect,
             watcher,
             activity,
-            progress,
+            progress_rx,
+            handled_by,
             next_push_id: rand::random(),
             applied_pushes: 0,
             pairing: Pairing::Waiting,
@@ -478,13 +561,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
 
         loop {
             let applied_before = self.applied_pushes;
-            let stop = match (self.connect)().await {
+            let connected = (self.connect)().await;
+            // A connection the operator takes, or a failure of another kind, ends the wait for the
+            // operator, so a start that times out later doesn't name an answer that no longer
+            // holds. `serve` never ends with `NotReady`.
+            if matches!(connected, Err(Stop::NotReady(_))).not() {
+                self.activity
+                    .send_if_modified(|activity| activity.not_ready.take().is_some());
+            }
+            let stop = match connected {
                 Ok(connection) => self.serve(connection).await,
                 Err(stop) => stop,
             };
 
             // What the connection reported about the preview pod may no longer hold, such as an
-            // install that ran, which would keep the creation timeout stopped while the CLI
+            // `prepare` that ran, which would keep the creation timeout stopped while the CLI
             // can't hear of its end.
             self.sidecar = None;
             self.supervisor = SupervisorReport::default();
@@ -497,11 +588,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             }
 
             match stop {
-                // Under `--watch`, the run lasts as long as the developer wants, and an operator
-                // restart or upgrade breaks the connection meanwhile.
+                // A multi-cluster primary can't relay the sync until the preview's copy is on the
+                // default cluster, moments after the session is created, and under `--watch` an
+                // operator restart or upgrade breaks the connection at any time. Connecting again
+                // counts as no progress, so the creation timeout still bounds a start whose
+                // operator never gets ready.
+                Stop::NotReady(error) => {
+                    self.wait_until_ready(&error).await;
+                }
                 Stop::Disconnected(error) if self.watcher.is_some() => {
-                    self.progress.warning(&format!(
-                        "{}; reconnecting in {} seconds to push the code again",
+                    self.progress_rx.borrow().warning(&format!(
+                        "{}; reconnecting in {} seconds to sync the code again",
                         with_causes(&error),
                         reconnect_delay.as_secs()
                     ));
@@ -510,8 +607,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 }
                 Stop::Disconnected(error) | Stop::Transient(error) if may_retry => {
                     may_retry = false;
-                    self.progress.warning(&format!(
-                        "{}; reconnecting to push the code again",
+                    self.progress_rx.borrow().warning(&format!(
+                        "{}; reconnecting to sync the code again",
                         with_causes(&error)
                     ));
                 }
@@ -520,6 +617,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 }
             }
         }
+    }
+
+    /// Says why the sync asks again the first time the operator answers that it isn't ready, and
+    /// whenever the answer changes, records it for a start that times out, and waits
+    /// [`NOT_READY_POLL`]. Takes `&mut self` because the driver's future is spawned, and `&Self`
+    /// isn't `Send`: [`Connect`] is `Send` but not `Sync`.
+    async fn wait_until_ready(&mut self, error: &CliError) {
+        let reason = with_causes(error);
+        let changed = self.activity.send_if_modified(|activity| {
+            if activity.not_ready.as_ref() == Some(&reason) {
+                return false;
+            }
+            activity.not_ready = Some(reason.clone());
+            true
+        });
+        if changed {
+            self.progress_rx.borrow().warning(&format!(
+                "{reason}; asking again every {} seconds until the operator takes the sync",
+                NOT_READY_POLL.as_secs()
+            ));
+        }
+        tokio::time::sleep(NOT_READY_POLL).await;
     }
 
     /// Serves one connection: makes a full push whenever the operator pairs it, and with
@@ -568,7 +687,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                         }
                         Pairing::Idle if pending.is_empty().not() => {
                             self.pairing = Pairing::Waking;
-                            self.progress.info("waking the idle preview to push the change");
+                            self.progress_rx.borrow().info("waking the idle preview to sync the change");
                             connection.wake().await.map_err(Stop::from)
                         }
                         // The next `Paired` brings a full push, which holds these changes.
@@ -691,7 +810,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     ) -> Result<(), Stop> {
         match pending {
             Some(pending) => {
-                self.progress.warning(&with_causes(&error));
+                self.progress_rx.borrow().warning(&with_causes(&error));
                 pending.full = true;
                 Ok(())
             }
@@ -737,7 +856,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             // A change touched the rules.
             Ok(None) => return self.full_push(connection, Some(pending)).await,
             Err(error) => {
-                self.progress.warning(&with_causes(&error));
+                self.progress_rx.borrow().warning(&with_causes(&error));
                 pending.full = true;
                 return Ok(());
             }
@@ -805,6 +924,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         let result = connection
             .push(push_id, mode, packed, |event| self.observe(&event))
             .await;
+        // Without a supervisor, the applied generation is what `publish` reports as handled.
+        if let Ok(generation) = &result {
+            self.generation = Some(*generation);
+            self.applied_pushes += 1;
+        }
         self.publish(result.is_ok());
 
         let generation = match result {
@@ -818,10 +942,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
             Err(error) => return Err(error.into()),
         };
 
-        self.generation = Some(generation);
-        self.applied_pushes += 1;
-        self.progress
-            .info(&format!("pushed the local code (generation {generation})"));
+        self.progress_rx
+            .borrow()
+            .info(&format!("synced the local code (generation {generation})"));
 
         Ok(Pushed::Applied(generation))
     }
@@ -839,8 +962,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
         self.activity
             .send_modify(|activity| activity.first_push = None);
         self.publish(false);
-        self.progress
-            .info(&format!("waiting to push again: {reason}"));
+        self.progress_rx
+            .borrow()
+            .info(&format!("waiting to sync again: {reason}"));
     }
 
     /// Reports `event`, and records what it says about the preview pod's work.
@@ -850,7 +974,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 if self.sidecar.as_ref() == Some(state) {
                     return;
                 }
-                self.progress.info(&format!("sync sidecar: {state}"));
+                self.progress_rx
+                    .borrow()
+                    .info(&format!("sync sidecar: {state}"));
                 self.sidecar = Some(state.clone());
 
                 // The supervisor's last report described a pod that may be gone.
@@ -863,19 +989,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
                 if *report == self.supervisor {
                     return;
                 }
-                if report.install != self.supervisor.install
+                if report.prepare != self.supervisor.prepare
                     && let Some(message) =
-                        describe_install(&report.install, report.install.error.as_deref())
+                        describe_prepare(&report.prepare, report.prepare.error.as_deref())
                 {
-                    self.progress.info(&message);
+                    self.progress_rx.borrow().info(&message);
                 }
                 if report.app.state != self.supervisor.app.state {
-                    self.progress
+                    self.progress_rx
+                        .borrow()
                         .info(&format!("app: {}", describe_app(&report.app)));
                 }
 
                 // A failed restart only counts up the app's restarts.
-                let progressed = report.install.state != self.supervisor.install.state
+                let progressed = report.prepare.state != self.supervisor.prepare.state
                     || report.app.state != self.supervisor.app.state
                     || report.handled != self.supervisor.handled;
                 self.supervisor = report.clone();
@@ -891,7 +1018,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
     /// of progress.
     fn publish(&self, progressed: bool) {
         let busy = self.pushing
-            || self.supervisor.install.state == InstallState::Running
+            || self.supervisor.prepare.state == PrepareState::Running
             || matches!(
                 self.sidecar,
                 Some(SidecarState::WaitingForVolume | SidecarState::Seeding)
@@ -899,8 +1026,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SyncDriver<S> {
 
         self.activity.send_modify(|activity| {
             activity.busy = busy;
-            activity.handled = self.supervisor.handled;
-            activity.install_failed = self.supervisor.install.state == InstallState::Failed;
+            activity.handled = match self.handled_by {
+                HandledBy::Supervisor => self.supervisor.handled,
+                HandledBy::Volume => self.generation,
+            };
+            activity.prepare_failed = self.supervisor.prepare.state == PrepareState::Failed;
             activity.paused = self.pairing == Pairing::Paused;
             if progressed {
                 activity.progress += 1;
@@ -1364,17 +1494,17 @@ fn changes_the_tree(kind: &EventKind) -> bool {
     }
 }
 
-/// The install's state in the words of `mirrord preview sync` and `mirrord preview status`, or
-/// `None` when the install didn't run. `error` is the part of the install's error to show, which
-/// starts on a line of its own when it has more than one line.
-pub(super) fn describe_install(install: &InstallReport, error: Option<&str>) -> Option<String> {
-    match (install.state, error) {
-        (InstallState::NotRun, _) => None,
-        (InstallState::Failed, Some(error)) if error.contains('\n') => {
-            Some(format!("install: failed:\n{error}"))
+/// The state of `prepare` in the words of `mirrord preview sync` and `mirrord preview status`, or
+/// `None` when it didn't run. `error` is the part of its error to show, which starts on a line of
+/// its own when it has more than one line.
+pub(super) fn describe_prepare(prepare: &PrepareReport, error: Option<&str>) -> Option<String> {
+    match (prepare.state, error) {
+        (PrepareState::NotRun, _) => None,
+        (PrepareState::Failed, Some(error)) if error.contains('\n') => {
+            Some(format!("prepare: failed:\n{error}"))
         }
-        (InstallState::Failed, Some(error)) => Some(format!("install: failed: {error}")),
-        (state, _) => Some(format!("install: {state}")),
+        (PrepareState::Failed, Some(error)) => Some(format!("prepare: failed: {error}")),
+        (state, _) => Some(format!("prepare: {state}")),
     }
 }
 

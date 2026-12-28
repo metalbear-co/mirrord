@@ -16,11 +16,12 @@ use mirrord_config::{
         stateful_set::StatefulSetTarget,
     },
 };
+use mirrord_operator::sso::LoginExpired;
 use mirrord_progress::NullProgress;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{config::VerifyConfigArgs, error};
+use crate::{config::VerifyConfigArgs, error, error::CliError};
 
 /// Practically the same as [`Target`], but differs in the way the `targetless` option is
 /// serialized. [`Target::Targetless`] serializes as `null`, [`VerifiedTarget::Targetless`]
@@ -140,7 +141,46 @@ enum VerifiedConfig {
     /// Invalid config was detected, mirrord cannot run.
     ///
     /// May be triggered by extra/lacking `,`, or invalid fields, etc.
-    Fail { errors: Vec<String> },
+    Fail {
+        errors: Vec<String>,
+        /// Set when the failure is the expired operator login, so the IDEs can offer a Log in
+        /// action for it without matching the error text. Left out otherwise, which is also what
+        /// older CLIs print.
+        #[serde(rename = "loginExpired", skip_serializing_if = "Option::is_none")]
+        login_expired: Option<ExpiredLogin>,
+    },
+}
+
+/// The operator login whose expiry failed the config check.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct ExpiredLogin {
+    /// How the error message names the operator.
+    host: String,
+    /// What `mirrord login --url` takes to log in again.
+    url: String,
+}
+
+impl From<&LoginExpired> for ExpiredLogin {
+    fn from(expired: &LoginExpired) -> Self {
+        Self {
+            host: expired.host.clone(),
+            url: expired.url.clone(),
+        }
+    }
+}
+
+impl From<&CliError> for VerifiedConfig {
+    /// The failure as the IDEs read it: the message, and the login to renew when it is an expiry.
+    fn from(fail: &CliError) -> Self {
+        let login_expired = match fail {
+            CliError::OperatorLoginExpired(expired) => Some(expired.into()),
+            _ => None,
+        };
+        Self::Fail {
+            errors: vec![fail.to_string()],
+            login_expired,
+        }
+    }
 }
 
 /// Verifies a config file specified by `path`.
@@ -176,7 +216,7 @@ enum VerifiedConfig {
 ///
 /// {
 ///   "type": "Fail",
-///   "errors": ["mirrord-config: IO operation failed with `No such file or directory (os error 2)`"]
+///   "errors": ["Failed to verify mirrord config: failed to read config from file `./broken-config.json`: No such file or directory (os error 2)"]
 /// }
 /// ```
 #[mirrord_macros::boxed_future]
@@ -206,13 +246,9 @@ pub(super) async fn verify_config(
             compatible_target_types: TargetType::all()
                 .filter(|tt| tt.compatible_with(&config.feature))
                 .collect(),
-            resolved_config: resolved
-                .then(|| resolved_config_as_file_config(&config))
-                .transpose()?,
+            resolved_config: resolved.then(|| config.as_file_config()).transpose()?,
         },
-        Err(fail) => VerifiedConfig::Fail {
-            errors: vec![fail.to_string()],
-        },
+        Err(fail) => VerifiedConfig::from(&fail),
     };
 
     println!("{}", serde_json::to_string_pretty(&verified)?);
@@ -220,32 +256,44 @@ pub(super) async fn verify_config(
     Ok(())
 }
 
-/// Serializes a fully resolved `LayerConfig` in the shape expected by config files.
-///
-/// `verify-config --resolved` is also useful as a way to run mirrord's config generation from the
-/// outside: users can inspect the final `resolved_config`, save it to a file, and then use it with
-/// `mirrord exec -f <file>`.
-/// For that to work, `resolved_config` has to look like something `LayerFileConfig` can parse,
-/// even though it starts from a resolved `LayerConfig`.
-///
-/// The odd field is `key`: `LayerConfig` stores it as an
-/// [`EnvKey`](mirrord_config::config::EnvKey), so normal serialization keeps whether it was
-/// generated or provided. Config files don't make that distinction and only accept `key` as a plain
-/// string. Adding a `key_generated` field, or teaching [`EnvKey`](mirrord_config::config::EnvKey)
-/// to serialize as `{ key, key_generated }`, would still not work here: once the user saves
-/// `resolved_config` to a file, `mirrord exec` parses it as `LayerFileConfig`, which has
-/// `deny_unknown_fields` and does not recognize `key_generated`.
-///
-/// So this command patches just the JSON it prints, leaving the actual config types alone.
-fn resolved_config_as_file_config(config: &LayerConfig) -> Result<Value, serde_json::Error> {
-    let mut resolved_config = serde_json::to_value(config)?;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    if let Value::Object(resolved_config) = &mut resolved_config {
-        resolved_config.insert(
-            "key".to_owned(),
-            Value::String(config.key.as_str().to_owned()),
+    /// With a config file, the IDEs run `verify-config` before anything else, so an expired login
+    /// shows up here first: the failure names the login to renew, next to the sentence the
+    /// developer reads.
+    #[test]
+    fn failure_names_the_expired_login() {
+        let fail = CliError::OperatorLoginExpired(LoginExpired {
+            host: "mirrord.corp.example.com".to_owned(),
+            url: "https://mirrord.corp.example.com".to_owned(),
+        });
+
+        let json = serde_json::to_value(VerifiedConfig::from(&fail)).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "Fail",
+                "errors": [
+                    "Your login to mirrord.corp.example.com expired. Run mirrord login --url \
+                     https://mirrord.corp.example.com."
+                ],
+                "loginExpired": {
+                    "host": "mirrord.corp.example.com",
+                    "url": "https://mirrord.corp.example.com",
+                },
+            })
         );
     }
 
-    Ok(resolved_config)
+    /// Any other failure prints the shape older CLIs print, which the released IDEs parse.
+    #[test]
+    fn other_failures_keep_the_old_shape() {
+        let json = serde_json::to_value(VerifiedConfig::from(&CliError::NestedExec)).unwrap();
+
+        assert_eq!(json.get("type").and_then(Value::as_str), Some("Fail"));
+        assert!(json.get("loginExpired").is_none(), "{json}");
+    }
 }

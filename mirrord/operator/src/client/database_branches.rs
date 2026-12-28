@@ -1,10 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     iter,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use flate2::{Compression, write::GzEncoder};
+use futures::StreamExt;
+use http::StatusCode;
+use json_patch::{AddOperation, PatchOperation, jsonptr::PointerBuf};
 use k8s_openapi::ByteString;
 use kube::{
     Api, Resource, ResourceExt,
@@ -25,13 +29,17 @@ use mirrord_config::{
 };
 use mirrord_kube::error::KubeApiError;
 use mirrord_progress::Progress;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracing::Level;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
 use crate::{
-    client::error::{OperatorApiError, OperatorOperation},
+    client::{
+        error::{OperatorApiError, OperatorOperation},
+        keep_alive_while,
+    },
     crd::db_branching::{
         branch_database::{
             BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
@@ -42,8 +50,9 @@ use crate::{
             TurbopufferOptions,
         },
         core::{
-            BranchDatabasePhase, ConnectionParamsSpec, ConnectionSource as CrdConnectionSource,
-            IamAuthConfig as CrdIamAuthConfig, MigrationPhase,
+            BranchDatabasePhase, BranchDatabaseStatus, ConnectionParamsSpec,
+            ConnectionSource as CrdConnectionSource, IamAuthConfig as CrdIamAuthConfig,
+            MigrationPhase, MigrationRun,
         },
         mongodb::{MongodbBranchDatabase, MongodbBranchDatabaseSpec},
         mysql::{MysqlBranchDatabase, MysqlBranchDatabaseSpec},
@@ -127,11 +136,14 @@ pub async fn create_mysql_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::MysqlBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::MysqlBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -141,14 +153,11 @@ pub async fn create_mysql_branches<P: Progress>(
         if let Some(status) = &db.status
             && status.phase == BranchDatabasePhase::Failed
         {
-            let error_msg = status
-                .error
-                .clone()
-                .unwrap_or_else(|| "Branch database creation failed".to_owned());
-            return Err(OperatorApiError::BranchCreationFailed {
-                operation: OperatorOperation::MysqlBranching,
-                message: error_msg,
-            });
+            return Err(branch_failed_error(
+                OperatorOperation::MysqlBranching,
+                &db,
+                status.error.as_deref(),
+            ));
         }
     }
 
@@ -290,11 +299,14 @@ pub async fn create_pg_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::PgBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::PgBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -304,14 +316,11 @@ pub async fn create_pg_branches<P: Progress>(
         if let Some(status) = &db.status
             && status.phase == BranchDatabasePhase::Failed
         {
-            let error_msg = status
-                .error
-                .clone()
-                .unwrap_or_else(|| "Branch database creation failed".to_owned());
-            return Err(OperatorApiError::BranchCreationFailed {
-                operation: OperatorOperation::PgBranching,
-                message: error_msg,
-            });
+            return Err(branch_failed_error(
+                OperatorOperation::PgBranching,
+                &db,
+                status.error.as_deref(),
+            ));
         }
     }
 
@@ -452,11 +461,14 @@ pub async fn create_mongodb_branches<P: Progress>(
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::MongodbBranching,
-        })?;
+    let results = keep_alive_while(
+        &subtask,
+        tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed)),
+    )
+    .await
+    .map_err(|_| OperatorApiError::OperationTimeout {
+        operation: OperatorOperation::MongodbBranching,
+    })?;
 
     // Check if any branch failed
     for result in results {
@@ -466,14 +478,11 @@ pub async fn create_mongodb_branches<P: Progress>(
         if let Some(status) = &db.status
             && status.phase == BranchDatabasePhase::Failed
         {
-            let error_msg = status
-                .error
-                .clone()
-                .unwrap_or_else(|| "Branch database creation failed".to_owned());
-            return Err(OperatorApiError::BranchCreationFailed {
-                operation: OperatorOperation::MongodbBranching,
-                message: error_msg,
-            });
+            return Err(branch_failed_error(
+                OperatorOperation::MongodbBranching,
+                &db,
+                status.error.as_deref(),
+            ));
         }
     }
 
@@ -675,7 +684,6 @@ impl AsRef<str> for BranchDatabaseId {
 /// them into `values_out` keyed by variable name. Each extracted value is removed
 /// from the source kind so that `replace_values_with_secret_refs` can fill in the
 /// Secret reference afterwards.
-#[cfg(feature = "client")]
 /// Collects literal `value` fields from `ParamSource::Env` entries in the config
 pub fn extract_literal_values(
     source: &mut ConfigConnectionSource,
@@ -704,7 +712,6 @@ pub fn extract_literal_values(
 
 /// [`extract_literal_values`] for a branch that declares its source as params only, with no
 /// [`ConfigConnectionSource`] wrapping them (S3).
-#[cfg(feature = "client")]
 pub fn extract_literal_param_values(
     config: &mut ConnectionParamsConfig,
     values_out: &mut std::collections::HashMap<String, String>,
@@ -750,7 +757,6 @@ pub fn extract_literal_param_values(
 /// Replaces `Env` source kinds whose variable name matches a key in `extracted_keys`
 /// with `Secret { name, key }` source kinds. Called after the operator has created
 /// the Secret and returned its name.
-#[cfg(feature = "client")]
 pub fn replace_values_with_secret_refs(
     source: &mut CrdConnectionSource,
     secret_name: &str,
@@ -807,7 +813,6 @@ pub fn replace_values_with_secret_refs(
 /// [`replace_values_with_secret_refs`] over every connection a branch spec carries: its own and
 /// those of a PostgreSQL branch's additional databases. The CLI extracted literal values from
 /// all of them into the same Secret.
-#[cfg(feature = "client")]
 pub fn replace_spec_values_with_secret_refs(
     spec: &mut BranchDatabaseSpec,
     secret_name: &str,
@@ -1194,7 +1199,7 @@ pub async fn create_branches<P: Progress>(
             Ok(branch) => {
                 created_branches.insert(name, branch);
             }
-            Err(kube::Error::Api(ref err)) if err.code == 409 => {
+            Err(kube::Error::Api(ref err)) if err.code == StatusCode::CONFLICT => {
                 // The lookup before this create came back empty, so another session minted the
                 // branch in between. Say so, or the user sees "1 to create" followed by a reuse
                 // with no explanation.
@@ -1238,27 +1243,21 @@ pub async fn create_branches<P: Progress>(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
+    let snapshot_waits = SnapshotWaits::default();
     let ready_or_failed = branch_names
         .iter()
-        .map(|name| {
-            await_condition(api.clone(), name, |db: Option<&BranchDatabase>| {
-                db.and_then(|db| {
-                    db.status.as_ref().map(|status| {
-                        status.phase == BranchDatabasePhase::Ready
-                            || status.phase == BranchDatabasePhase::Failed
-                    })
-                })
-                .unwrap_or(false)
-            })
-        })
+        .map(|name| await_settled(api.clone(), name.clone(), snapshot_waits.clone()))
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(ready_or_failed))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::DbBranching,
-        })?;
+    let results = wait_allowing_snapshot_builds(
+        &snapshot_waits,
+        timeout,
+        &mut subtask,
+        settle_all(ready_or_failed),
+    )
+    .await?
+    .map_err(|failed| failed_branch(&failed))?;
 
     for result in results {
         let Ok(Some(db)) = result else {
@@ -1267,14 +1266,11 @@ pub async fn create_branches<P: Progress>(
         if let Some(status) = &db.status
             && status.phase == BranchDatabasePhase::Failed
         {
-            let error_msg = status
-                .error
-                .clone()
-                .unwrap_or_else(|| "Branch database creation failed".to_owned());
-            return Err(OperatorApiError::BranchCreationFailed {
-                operation: OperatorOperation::DbBranching,
-                message: error_msg,
-            });
+            return Err(branch_failed_error(
+                OperatorOperation::DbBranching,
+                &db,
+                status.error.as_deref(),
+            ));
         }
 
         let name = db.name_any();
@@ -1295,6 +1291,208 @@ pub async fn create_branches<P: Progress>(
     }
 
     Ok(outcome)
+}
+
+/// How often a session past its creation timeout checks whether a snapshot still holds one of
+/// its branches up.
+const SNAPSHOT_RECHECK: Duration = Duration::from_secs(15);
+
+/// The branches whose latest status says they wait for a copy-on-write snapshot, as the watches
+/// in [`await_settled`] saw them, and when the latest such wait ended.
+#[derive(Clone, Default)]
+struct SnapshotWaits {
+    state: Arc<Mutex<SnapshotWaitsState>>,
+    /// Told when a branch's wait ends, so that the timeout is counted from then at once.
+    ended: Arc<tokio::sync::Notify>,
+}
+
+#[derive(Default)]
+struct SnapshotWaitsState {
+    waiting: HashSet<String>,
+    ended: Option<tokio::time::Instant>,
+    /// What each branch that is not ready yet says it waits for: the message of its `Ready`
+    /// condition.
+    unready: HashMap<String, String>,
+}
+
+impl SnapshotWaits {
+    /// Records the latest status of the branch `name`: whether it waits for a snapshot, and
+    /// what it says it waits for while it is not ready, if anything.
+    fn state(&self) -> std::sync::MutexGuard<'_, SnapshotWaitsState> {
+        // Only the methods here take the lock, and none of them can panic while holding it:
+        // they insert into and remove from the maps and read a field. So it is never poisoned.
+        self.state.lock().expect("never poisoned")
+    }
+
+    fn record(&self, name: &str, waits: bool, unready: Option<&str>) {
+        let mut state = self.state();
+        match unready {
+            Some(message) => state.unready.insert(name.to_owned(), message.to_owned()),
+            None => state.unready.remove(name),
+        };
+        if waits {
+            state.waiting.insert(name.to_owned());
+        } else if state.waiting.remove(name) {
+            state.ended = Some(tokio::time::Instant::now());
+            self.ended.notify_one();
+        }
+    }
+
+    /// Drops what was recorded of the branch `name`, whose watch ended without it settling:
+    /// nothing would update its record anymore.
+    fn forget(&self, name: &str) {
+        self.record(name, false, None);
+    }
+
+    fn any(&self) -> bool {
+        !self.state().waiting.is_empty()
+    }
+
+    /// When the latest wait of any branch for its snapshot ended, if one did.
+    fn ended(&self) -> Option<tokio::time::Instant> {
+        self.state().ended
+    }
+
+    /// The branches that are not ready, each with what it says it waits for, by name.
+    fn unready(&self) -> Vec<(String, String)> {
+        let state = self.state();
+        let mut unready: Vec<_> = state
+            .unready
+            .iter()
+            .map(|(name, message)| (name.clone(), message.clone()))
+            .collect();
+        unready.sort();
+        unready
+    }
+}
+
+/// Waits until the branch `name` is Ready or Failed, recording in `waits` whether it waits for
+/// a snapshot meanwhile.
+async fn await_settled(
+    api: Api<BranchDatabase>,
+    name: String,
+    waits: SnapshotWaits,
+) -> Result<Option<BranchDatabase>, kube::runtime::wait::Error> {
+    let recorded = name.clone();
+    let watched = waits.clone();
+    let result = await_condition(api, &name, move |db: Option<&BranchDatabase>| {
+        let status = db.and_then(|db| db.status.as_ref());
+        let settled = status.is_some_and(|status| {
+            status.phase == BranchDatabasePhase::Ready
+                || status.phase == BranchDatabasePhase::Failed
+        });
+        let unready = status
+            .filter(|_| !settled)
+            .and_then(|status| {
+                status
+                    .conditions
+                    .iter()
+                    .find(|condition| condition.type_ == "Ready")
+            })
+            .map(|condition| condition.message.as_str())
+            .filter(|message| !message.is_empty());
+        watched.record(
+            &recorded,
+            status.is_some_and(BranchDatabaseStatus::waits_for_snapshot),
+            unready,
+        );
+        settled
+    })
+    .await;
+    if result.is_err() {
+        waits.forget(&name);
+    }
+    result
+}
+
+/// Awaits every watch of `waits`, in their order, or only until one of them finds its branch
+/// failed: that fails the session whatever becomes of the others, which may still wait long
+/// for a snapshot.
+async fn settle_all<E>(
+    waits: Vec<impl std::future::Future<Output = Result<Option<BranchDatabase>, E>>>,
+) -> Result<Vec<Result<Option<BranchDatabase>, E>>, Box<BranchDatabase>> {
+    let mut results: Vec<_> = waits.iter().map(|_| None).collect();
+    let mut pending: futures::stream::FuturesUnordered<_> = waits
+        .into_iter()
+        .enumerate()
+        .map(|(index, wait)| async move { (index, wait.await) })
+        .collect();
+    while let Some((index, result)) = pending.next().await {
+        if let Ok(Some(db)) = &result
+            && db
+                .status
+                .as_ref()
+                .is_some_and(|status| status.phase == BranchDatabasePhase::Failed)
+        {
+            return Err(Box::new(db.clone()));
+        }
+        if let Some(slot) = results.get_mut(index) {
+            *slot = Some(result);
+        }
+    }
+    Ok(results.into_iter().flatten().collect())
+}
+
+fn failed_branch(db: &BranchDatabase) -> OperatorApiError {
+    branch_failed_error(
+        OperatorOperation::DbBranching,
+        db,
+        db.status
+            .as_ref()
+            .and_then(|status| status.error.as_deref()),
+    )
+}
+
+/// Awaits `wait` for `timeout`, and after that for as long as any branch waits for its
+/// copy-on-write snapshot. The first branch of a configuration copies the source into the
+/// snapshot and then pulls it, which takes as long as the copy does; the creation timeout is
+/// sized for starting a branch, and would cut that off. What is left of the start once no
+/// branch waits anymore (migrations, say) gets the whole `timeout`, counted from the end of
+/// the last wait, however short that wait was.
+async fn wait_allowing_snapshot_builds<F: std::future::Future>(
+    waits: &SnapshotWaits,
+    timeout: Duration,
+    subtask: &mut impl Progress,
+    wait: F,
+) -> Result<F::Output, OperatorApiError> {
+    let wait = keep_alive_while(&*subtask, wait);
+    tokio::pin!(wait);
+    let mut deadline = tokio::time::Instant::now() + timeout;
+    let mut told = false;
+    loop {
+        tokio::select! {
+            output = &mut wait => return Ok(output),
+            () = tokio::time::sleep_until(deadline) => {}
+            // A wait that ended moves the deadline, maybe to before the next recheck.
+            () = waits.ended.notified() => {}
+        }
+        let now = tokio::time::Instant::now();
+        if waits.any() {
+            if now >= deadline {
+                if !told {
+                    subtask.info(
+                        "waiting for a copy-on-write snapshot of the source to be built or \
+                         pulled; later branches of this configuration start from it",
+                    );
+                    told = true;
+                }
+                deadline = now + SNAPSHOT_RECHECK;
+            }
+        } else if let Some(restarted) = waits.ended().map(|ended| ended + timeout)
+            && restarted > now
+        {
+            deadline = restarted;
+        } else if now >= deadline {
+            // The timeout alone says nothing about what held a branch up, and the operator
+            // may know: a node with no room for the branch's clone, say.
+            for (name, message) in waits.unready() {
+                subtask.warning(&format!("branch database `{name}` is not ready: {message}"));
+            }
+            return Err(OperatorApiError::OperationTimeout {
+                operation: OperatorOperation::DbBranching,
+            });
+        }
+    }
 }
 
 /// Condition type the operator sets to `False` on a branch whose source differs from it in a way
@@ -1426,6 +1624,66 @@ pub async fn list_existing_branches<P: Progress>(
     Ok(existing)
 }
 
+/// The error for a branch the operator marked `Failed`.
+///
+/// A failed branch stays in the cluster under the name a retry would take, so the next session
+/// collides with it and reports the same failure instead of starting fresh. The way out is to
+/// delete it, and the error says how, like the check on branches that failed before the session.
+pub(crate) fn branch_failed_error<K: ResourceExt>(
+    operation: OperatorOperation,
+    branch: &K,
+    reason: Option<&str>,
+) -> OperatorApiError {
+    let name = branch.name_any();
+    let reason = reason.unwrap_or("no failure reason recorded");
+    OperatorApiError::BranchCreationFailed {
+        operation,
+        message: format!(
+            "branch database `{name}` failed: {reason}. {}",
+            destroy_branch_hint(branch.namespace().as_deref(), &name)
+        ),
+    }
+}
+
+/// The error for a migration run that failed on a branch the operator did not mark `Failed`.
+///
+/// A reused branch stays `Ready` when a new migration set conflicts with what is already applied:
+/// only this session aborts, and other sessions can keep using the branch. Changing the migrations
+/// starts a new run on the same branch, so that comes first. Deleting the branch is only offered
+/// as a reset, because it takes the data away from everyone sharing it.
+fn branch_migrations_failed_error(branch: &BranchDatabase, reason: &str) -> OperatorApiError {
+    if branch_failed(branch) {
+        return branch_failed_error(OperatorOperation::DbBranching, branch, Some(reason));
+    }
+
+    let name = branch.name_any();
+    let destroy = destroy_branch_command(branch.namespace().as_deref(), &name);
+    OperatorApiError::BranchCreationFailed {
+        operation: OperatorOperation::DbBranching,
+        message: format!(
+            "migrations did not apply on branch database `{name}`: {reason}. The branch itself \
+             is still usable, so fix the migrations and start the session again. To reset it \
+             instead, run `{destroy}`, which deletes the branch for everyone sharing it."
+        ),
+    }
+}
+
+/// The sentence telling a user to delete a branch that blocks their next session.
+pub(crate) fn destroy_branch_hint(namespace: Option<&str>, name: &str) -> String {
+    let destroy = destroy_branch_command(namespace, name);
+    format!("Delete it with `{destroy}` and start the session again.")
+}
+
+/// The `mirrord db-branches destroy` invocation that removes a branch. Without a namespace the
+/// command falls back to the kubeconfig's, so the flag is only written when the branch came with
+/// one.
+fn destroy_branch_command(namespace: Option<&str>, name: &str) -> String {
+    let namespace_flag = namespace
+        .map(|namespace| format!("-n {namespace} "))
+        .unwrap_or_default();
+    format!("mirrord db-branches {namespace_flag}destroy {name}")
+}
+
 /// Wait for pending branch databases to become Ready or Failed.
 ///
 /// Returns the branches that reached Ready. Returns an error if any branch failed.
@@ -1441,27 +1699,21 @@ pub async fn wait_for_pending_branches<P: Progress>(
 
     let mut subtask = progress.subtask("waiting for in-progress branch databases");
 
+    let snapshot_waits = SnapshotWaits::default();
     let wait_futures = pending
         .keys()
-        .map(|name| {
-            await_condition(api.clone(), name, |db: Option<&BranchDatabase>| {
-                db.and_then(|db| {
-                    db.status.as_ref().map(|status| {
-                        status.phase == BranchDatabasePhase::Ready
-                            || status.phase == BranchDatabasePhase::Failed
-                    })
-                })
-                .unwrap_or(false)
-            })
-        })
+        .map(|name| await_settled(api.clone(), name.clone(), snapshot_waits.clone()))
         .collect::<Vec<_>>();
 
     subtask.info("waiting for readiness");
-    let results = tokio::time::timeout(timeout, futures::future::join_all(wait_futures))
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::DbBranching,
-        })?;
+    let results = wait_allowing_snapshot_builds(
+        &snapshot_waits,
+        timeout,
+        &mut subtask,
+        settle_all(wait_futures),
+    )
+    .await?
+    .map_err(|failed| failed_branch(&failed))?;
 
     let mut ready_branches = HashMap::new();
     for (result, name) in results.into_iter().zip(pending.keys()) {
@@ -1472,14 +1724,11 @@ pub async fn wait_for_pending_branches<P: Progress>(
         if let Some(status) = &db.status
             && status.phase == BranchDatabasePhase::Failed
         {
-            let error_msg = status
-                .error
-                .clone()
-                .unwrap_or_else(|| "Branch database creation failed".to_owned());
-            return Err(OperatorApiError::BranchCreationFailed {
-                operation: OperatorOperation::DbBranching,
-                message: error_msg,
-            });
+            return Err(branch_failed_error(
+                OperatorOperation::DbBranching,
+                &db,
+                status.error.as_deref(),
+            ));
         }
 
         ready_branches.insert(name.clone(), db);
@@ -1544,14 +1793,20 @@ impl UnifiedDatabaseBranchParams {
             target_with_container.set_container(String::new());
         }
         let target_display = target_with_container.to_string();
-        let session_target = match SessionTarget::from_config(target_with_container)
-            .ok_or_else(|| OperatorApiError::TargetResolutionFailed(target_display.clone()))?
-        {
-            SessionTarget::KubeResource(target) => target,
-            SessionTarget::PodSet(_) => {
-                return Err(OperatorApiError::UnsupportedTargetConfig(format!(
-                    "database branching does not support pod-set target `{target_display}`"
-                )));
+        // Without a target the branch CR carries the targetless placeholder; the caller has
+        // already checked the operator knows it (`NewOperatorFeature::TargetlessDbBranches`).
+        let session_target = if matches!(target_with_container, Target::Targetless) {
+            KubeResourceTarget::targetless()
+        } else {
+            match SessionTarget::from_config(target_with_container)
+                .ok_or_else(|| OperatorApiError::TargetResolutionFailed(target_display.clone()))?
+            {
+                SessionTarget::KubeResource(target) => target,
+                SessionTarget::PodSet(_) => {
+                    return Err(OperatorApiError::UnsupportedTargetConfig(format!(
+                        "database branching does not support pod-set target `{target_display}`"
+                    )));
+                }
             }
         };
 
@@ -1840,7 +2095,9 @@ fn read_migrations(
 
 /// Builds the upload archive for a local migrations directory, within the size limit the
 /// operator's ConfigMap can carry.
-fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, OperatorApiError> {
+pub(crate) fn read_migration_archive(
+    path: &std::path::Path,
+) -> Result<ByteString, OperatorApiError> {
     let archive =
         build_migration_archive(path).map_err(|error| OperatorApiError::MigrationsRead {
             path: path.display().to_string(),
@@ -1866,8 +2123,19 @@ fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, Operator
 fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     let mut files = Vec::new();
 
-    for entry in WalkDir::new(path) {
-        let entry = entry.map_err(std::io::Error::from)?;
+    for entry in WalkDir::new(path).follow_links(true) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            // Editors leave broken links as lock files, like Emacs's `.#V1__init.sql`, and a
+            // link can point back at a directory above it. Neither holds a migration.
+            Err(error)
+                if error.depth() > 0 && error.path().is_some_and(|link| link.is_symlink()) =>
+            {
+                tracing::warn!(%error, "Skipping a migration link that can't be followed");
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
 
         if !entry.file_type().is_file() {
             continue;
@@ -1905,7 +2173,13 @@ fn build_migration_archive(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 /// Applies a session's migrations to a branch it is about to use.
 ///
-/// Patches the desired migrations onto the branch and waits for the operator to run them.
+/// Patches the desired migrations onto the branch and waits for the operator to run them. Sessions
+/// that share a branch can replace its migrations while another session's run is still pending,
+/// and the operator records only the run of the migrations the branch holds at its latest
+/// generation. When the recorded run ran other migrations, this session has no result of its own,
+/// so it sets its migrations again and waits for that run, until `timeout` ends. Each round gives
+/// a result to at least the session whose migrations the branch held last, so sessions that keep
+/// replacing each other's migrations each get one, as long as `timeout` allows.
 ///
 /// A failure surfaces here so the session doesn't start against a schema it couldn't build.
 pub async fn ensure_branch_migrations<P: Progress>(
@@ -1922,58 +2196,186 @@ pub async fn ensure_branch_migrations<P: Progress>(
         .ok_or(KubeApiError::missing_field(branch, ".metadata.name"))?;
 
     let mut subtask = progress.subtask("applying branch migrations");
+    let mut replaced = false;
+    let mut own_set = None;
 
-    let patch = Patch::Merge(serde_json::json!({ "spec": { "migrations": migrations } }));
+    // Patches count against `timeout` too: each retry is a new patch, so a session that keeps
+    // finding another session's run must not go on writing to the branch after its time is up.
+    let applied = async {
+        loop {
+            let patched = api
+                .patch(
+                    &name,
+                    &PatchParams::default(),
+                    &migrations_patch(migrations),
+                )
+                .await
+                .map_err(|error| OperatorApiError::KubeError {
+                    error,
+                    operation: OperatorOperation::DbBranching,
+                })?;
 
-    let patched = api
-        .patch(&name, &PatchParams::default(), &patch)
-        .await
-        .map_err(|error| OperatorApiError::KubeError {
-            error,
-            operation: OperatorOperation::DbBranching,
-        })?;
-
-    let generation = patched.meta().generation.unwrap_or(0);
-
-    let settled = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
-        db.and_then(|db| db.status.as_ref())
-            .and_then(|status| status.migrations.as_ref())
-            .is_some_and(|run| {
-                run.observed_generation >= generation
-                    && matches!(
-                        run.phase,
-                        MigrationPhase::Succeeded | MigrationPhase::Failed
-                    )
+            own_set = patched.spec.migrations.clone();
+            let generation = patched.meta().generation.unwrap_or(0);
+            let db = await_condition(api.clone(), &name, move |db: Option<&BranchDatabase>| {
+                db.is_none_or(|db| {
+                    branch_failed(db)
+                        || finished_run_of_current_migrations(db)
+                            .is_some_and(|run| run.observed_generation >= generation)
+                })
             })
-    });
+            .await
+            .map_err(|error| OperatorApiError::BranchCreationFailed {
+                operation: OperatorOperation::DbBranching,
+                message: format!("failed waiting for branch migrations: {error}"),
+            })?
+            .ok_or_else(|| OperatorApiError::BranchCreationFailed {
+                operation: OperatorOperation::DbBranching,
+                message: format!(
+                    "branch database `{name}` was deleted before its migrations finished; start \
+                     the session again to create a new branch"
+                ),
+            })?;
 
-    let db = tokio::time::timeout(timeout, settled)
-        .await
-        .map_err(|_| OperatorApiError::OperationTimeout {
-            operation: OperatorOperation::DbBranching,
-        })?
-        .map_err(|error| OperatorApiError::BranchCreationFailed {
-            operation: OperatorOperation::DbBranching,
-            message: format!("failed waiting for branch migrations: {error}"),
-        })?;
+            // The set the patch response returned, not `migrations`: both sides are what the
+            // cluster holds, read through the same type.
+            let own_run = finished_run_of_current_migrations(&db)
+                .filter(|_| db.spec.migrations == patched.spec.migrations);
 
-    if let Some(run) = db
-        .as_ref()
-        .and_then(|db| db.status.as_ref()?.migrations.as_ref())
-        && run.phase == MigrationPhase::Failed
-    {
+            match own_run {
+                Some(run) if run.phase == MigrationPhase::Failed => {
+                    return Err(branch_migrations_failed_error(
+                        &db,
+                        run.error.as_deref().unwrap_or("branch migrations failed"),
+                    ));
+                }
+                // A failed branch runs no more migrations, so setting them again cannot help, and
+                // a succeeded run does not make it usable.
+                _ if branch_failed(&db) => {
+                    return Err(branch_failed_error(
+                        OperatorOperation::DbBranching,
+                        &db,
+                        db.status
+                            .as_ref()
+                            .and_then(|status| status.error.as_deref()),
+                    ));
+                }
+                Some(_) => return Ok::<(), OperatorApiError>(()),
+                None => {
+                    subtask.info(&format!(
+                        "another session replaced the migrations of branch database `{name}` \
+                         before a run of yours finished, so yours are set again"
+                    ));
+                    replaced = true;
+                }
+            }
+        }
+    };
+
+    let Ok(applied) = keep_alive_while(&subtask, tokio::time::timeout(timeout, applied)).await
+    else {
+        // The branch holding another session's set at the timeout means that session replaced
+        // this one's, even when no run of that set has finished yet.
+        let holds_other_set = match &own_set {
+            Some(own_set) => api
+                .get(&name)
+                .await
+                .is_ok_and(|db| db.spec.migrations.as_ref() != Some(own_set)),
+            None => false,
+        };
+
+        let message = if replaced || holds_other_set {
+            format!(
+                "another session sharing branch database `{name}` replaced its migrations, and a \
+                 run of this session's did not finish within {} seconds, the largest \
+                 `creation_timeout_secs` among the session's branches. Give the sessions that \
+                 share the branch the same migrations, or raise that timeout",
+                timeout.as_secs()
+            )
+        } else if own_set.is_some() {
+            format!(
+                "the migrations of branch database `{name}` did not finish within {} seconds, the \
+                 largest `creation_timeout_secs` among the session's branches. From operator \
+                 3.242.0, a run also waits for an earlier migration Job on the branch to finish. \
+                 Raise that timeout",
+                timeout.as_secs()
+            )
+        } else {
+            return Err(OperatorApiError::OperationTimeout {
+                operation: OperatorOperation::DbBranching,
+            });
+        };
         return Err(OperatorApiError::BranchCreationFailed {
             operation: OperatorOperation::DbBranching,
-            message: run
-                .error
-                .clone()
-                .unwrap_or_else(|| "branch migrations failed".to_owned()),
+            message,
         });
-    }
+    };
+    applied?;
 
     subtask.success(Some("branch migrations applied"));
 
     Ok(())
+}
+
+/// The patch that leaves `spec.migrations` equal to `migrations`.
+///
+/// A JSON Patch `add` replaces the whole value in one write. A merge patch would keep every key
+/// it leaves out, so another session's `locations`, `command` or `env` entries would stay on the
+/// branch next to this session's set.
+fn migrations_patch(migrations: &MigrationsSpec) -> Patch<()> {
+    Patch::Json(json_patch::Patch(vec![PatchOperation::Add(AddOperation {
+        path: PointerBuf::from_tokens(["spec", "migrations"]),
+        value: json!(migrations),
+    })]))
+}
+
+/// Whether the operator marked the branch `Failed`.
+fn branch_failed(db: &BranchDatabase) -> bool {
+    db.status
+        .as_ref()
+        .is_some_and(|status| status.phase == BranchDatabasePhase::Failed)
+}
+
+/// The warning for a session that reuses `branch` without migrations of its own while the branch
+/// has some, naming how the run of the branch's current set ended. `None` when the branch has no
+/// migrations.
+///
+/// Without a finished run of the current set, the warning names a running run and otherwise says
+/// only that the branch has migrations: a run recorded for another generation says nothing about
+/// the current set.
+pub fn inherited_migrations_warning(name: &str, branch: &BranchDatabase) -> Option<String> {
+    branch.spec.migrations.as_ref()?;
+    let last_phase = branch
+        .status
+        .as_ref()
+        .and_then(|status| status.migrations.as_ref())
+        .map(|run| run.phase);
+    let state = match finished_run_of_current_migrations(branch).map(|run| run.phase) {
+        Some(MigrationPhase::Failed) => "whose last migrations failed",
+        Some(_) => "which has migrations applied",
+        None if last_phase == Some(MigrationPhase::Running) => "whose migrations are still running",
+        None => "which has migrations set",
+    };
+    Some(format!(
+        "Reusing database branch {name} for id {}, {state}, but this session didn't specify any.",
+        branch.spec.id
+    ))
+}
+
+/// The branch's migration run, once it has finished, when it ran the migrations the branch holds
+/// now.
+///
+/// The operator builds each run's Job from the branch it read and records the run under that
+/// read's `metadata.generation`, so a run recorded for the current generation ran exactly the
+/// current `spec.migrations`.
+fn finished_run_of_current_migrations(db: &BranchDatabase) -> Option<&MigrationRun> {
+    let run = db.status.as_ref()?.migrations.as_ref()?;
+    let current = run.observed_generation == db.meta().generation.unwrap_or(0);
+    let finished = matches!(
+        run.phase,
+        MigrationPhase::Succeeded | MigrationPhase::Failed
+    );
+    (current && finished).then_some(run)
 }
 
 #[derive(Debug, Clone)]
@@ -2709,7 +3111,8 @@ mod test {
     use super::{
         BranchDatabase, BranchDatabaseId, ConfigConnectionSource, ConnectionParamsSpec,
         CrdConnectionSource, DatabaseBranchesConfig, MigrationsSpec, ObjectMeta, OperatorApiError,
-        SOURCE_COMPATIBLE_CONDITION, UnifiedBranchParams, UnifiedDatabaseBranchParams,
+        OperatorOperation, SOURCE_COMPATIBLE_CONDITION, UnifiedBranchParams,
+        UnifiedDatabaseBranchParams, branch_failed_error, branch_migrations_failed_error,
         build_migration_archive, classify_existing_branches, convert_connection_source,
         create_branches, exclude_tables_mismatch_warning, extract_literal_values, read_migrations,
         replace_spec_values_with_secret_refs, replace_values_with_secret_refs, resolve_branch_id,
@@ -2793,6 +3196,80 @@ mod test {
             status,
         };
         (branch.name_any(), branch)
+    }
+
+    /// A snapshot wait that ends before the creation timeout still restarts it, from its end;
+    /// without one, the timeout stands.
+    #[tokio::test(start_paused = true)]
+    async fn creation_timeout_restarts_when_a_short_snapshot_wait_ends() {
+        let timeout = Duration::from_millis(300);
+        let start = async { tokio::time::sleep(Duration::from_millis(450)).await };
+
+        let waits = super::SnapshotWaits::default();
+        waits.record("branch", true, None);
+        let ending = waits.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            ending.record("branch", false, None);
+        });
+        super::wait_allowing_snapshot_builds(&waits, timeout, &mut NullProgress, start)
+            .await
+            .expect("the start fits the timeout counted from the end of the wait");
+
+        let start = async { tokio::time::sleep(Duration::from_millis(450)).await };
+        let result = super::wait_allowing_snapshot_builds(
+            &super::SnapshotWaits::default(),
+            timeout,
+            &mut NullProgress,
+            start,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(OperatorApiError::OperationTimeout { .. })
+        ));
+    }
+
+    /// A wait that ends after the timeout has passed is noticed then, not at the next recheck:
+    /// the start gets the timeout from the end of the wait and no longer.
+    #[tokio::test(start_paused = true)]
+    async fn creation_timeout_counts_from_the_end_of_a_wait_at_once() {
+        let timeout = Duration::from_secs(5);
+        let waits = super::SnapshotWaits::default();
+        waits.record("branch", true, None);
+        let ending = waits.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            ending.record("branch", false, None);
+        });
+        let began = tokio::time::Instant::now();
+        let never = std::future::pending::<()>();
+        let result =
+            super::wait_allowing_snapshot_builds(&waits, timeout, &mut NullProgress, never).await;
+        assert!(matches!(
+            result,
+            Err(OperatorApiError::OperationTimeout { .. })
+        ));
+        assert_eq!(began.elapsed(), Duration::from_secs(11));
+    }
+
+    /// A branch that failed ends the wait while another still waits for its snapshot, and a
+    /// watch that broke leaves no wait behind it.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_branch_does_not_wait_for_the_others() {
+        let (_, failed) = found_branch("failed", Some(BranchDatabasePhase::Failed));
+        let name = failed.name_any();
+        let settled = super::settle_all(vec![
+            futures::future::Either::Left(std::future::pending::<Result<_, ()>>()),
+            futures::future::Either::Right(async move { Ok(Some(failed)) }),
+        ])
+        .await;
+        assert_eq!(settled.unwrap_err().name_any(), name);
+
+        let waits = super::SnapshotWaits::default();
+        waits.record("branch", true, None);
+        waits.forget("branch");
+        assert!(!waits.any());
     }
 
     /// A branch this session creates reaches the caller as it was once ready, so the conditions
@@ -2894,6 +3371,86 @@ mod test {
             ["init", "no-status", "pending", "unknown"]
         );
         assert_eq!(ids(&existing.failed), ["failed"]);
+    }
+
+    /// A branch the operator failed keeps its name, so the next session collides with it and
+    /// reports the same failure. The error the user reads therefore leads with the operator's
+    /// reason and ends with the command that removes the branch, namespace included.
+    #[test]
+    fn failed_branch_error_names_the_destroy_command() {
+        let (name, mut branch) = found_branch("orders", Some(BranchDatabasePhase::Failed));
+        branch.metadata.namespace = Some("staging".to_owned());
+
+        let error = branch_failed_error(
+            OperatorOperation::DbBranching,
+            &branch,
+            Some("ImagePullBackOff: image not found"),
+        );
+
+        let OperatorApiError::BranchCreationFailed { message, .. } = error else {
+            panic!("expected BranchCreationFailed, got {error:?}");
+        };
+        assert!(
+            message.starts_with(&format!(
+                "branch database `{name}` failed: ImagePullBackOff: image not found."
+            )),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("`mirrord db-branches -n staging destroy {name}`")),
+            "{message}"
+        );
+    }
+
+    /// A migration conflict on a reused branch fails only the joining session: the branch stays
+    /// `Ready` and other sessions may be using it. Leading with the delete command would send
+    /// the user to wipe a working branch over a mistake they can fix in their migrations, so the
+    /// error asks for that fix first and warns about who the delete affects.
+    #[test]
+    fn failed_migrations_on_ready_branch_suggest_fixing_before_destroying() {
+        let (name, mut branch) = found_branch("orders", Some(BranchDatabasePhase::Ready));
+        branch.metadata.namespace = Some("staging".to_owned());
+
+        let error =
+            branch_migrations_failed_error(&branch, "migrations failed:\nchecksum mismatch");
+
+        let OperatorApiError::BranchCreationFailed { message, .. } = error else {
+            panic!("expected BranchCreationFailed, got {error:?}");
+        };
+        assert!(message.contains("checksum mismatch"), "{message}");
+        assert!(
+            message.contains("fix the migrations and start the session again"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "`mirrord db-branches -n staging destroy {name}`, which deletes the branch for \
+                 everyone sharing it"
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("Delete it with"), "{message}");
+    }
+
+    /// A branch whose own phase is `Failed` cannot serve a session anymore, so a failed migration
+    /// run on it gets the plain delete instruction and no claim that the branch still works.
+    #[test]
+    fn failed_migrations_on_failed_branch_say_to_destroy() {
+        let (name, mut branch) = found_branch("orders", Some(BranchDatabasePhase::Failed));
+        branch.metadata.namespace = Some("staging".to_owned());
+
+        let error = branch_migrations_failed_error(&branch, "migrations failed");
+
+        let OperatorApiError::BranchCreationFailed { message, .. } = error else {
+            panic!("expected BranchCreationFailed, got {error:?}");
+        };
+        assert!(
+            message.contains(&format!(
+                "Delete it with `mirrord db-branches -n staging destroy {name}`"
+            )),
+            "{message}"
+        );
+        assert!(!message.contains("still usable"), "{message}");
     }
 
     /// The lookup keeps the key the caller asked with, so the caller can subtract the result

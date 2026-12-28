@@ -6,8 +6,8 @@
 //!
 //! - [`ControlPlaneSubscription`]: the trait describing one feed — what to open, how to read what
 //!   comes back. The only feed-specific part; holds no connection.
-//! - Implementations live with their feed, not here. `AssignmentSubscription` in
-//!   [`crate::assignments`] is the only one.
+//! - Implementations live with their feed, not here: `AgentAssignments` and
+//!   `IntproxyAssignments`, in [`crate::assignments`].
 //! - [`ControlPlaneSubscriber`]: the caller-facing type, generic over that trait. Yields events one
 //!   at a time, retrying underneath.
 //! - [`ControlPlaneSubscriptionDriver`]: the subscriber's private inner state — the open stream and
@@ -47,14 +47,17 @@ pub(crate) trait ControlPlaneSubscription {
         scope: &ServiceScope,
     ) -> Result<ControlPlaneEventStream, SessionsManagerClientError>;
 
-    /// Maps a wire event to the caller-facing output.
+    /// Maps a wire event to the caller-facing output, or to [`None`] for an event this feed has
+    /// no use for, which [`ControlPlaneSubscriber`] skips.
     ///
     /// An error here marks the event terminal: [`ControlPlaneSubscriber`] ends the subscription
     /// instead of reconnecting. [`ControlPlaneEvent::Superseded`] is the motivating case — a newer
     /// attachment has taken over this identity, and reopening would make the two clients displace
     /// each other indefinitely.
-    fn extract(&self, event: ControlPlaneEvent)
-    -> Result<Self::Output, SessionsManagerClientError>;
+    fn extract(
+        &self,
+        event: ControlPlaneEvent,
+    ) -> Result<Option<Self::Output>, SessionsManagerClientError>;
 }
 
 /// Drives a control-plane subscription and yields its typed events across reconnects.
@@ -115,41 +118,74 @@ where
             return Err(SessionsManagerClientError::SubscriptionClosed);
         }
 
-        let event = match self
-            .retry
+        loop {
+            let event = match self
+                .retry
+                .run_until(
+                    deadline,
+                    || {
+                        let state = self.state.clone();
+                        async move { state.lock().await.next_event_attempt(deadline).await }
+                    },
+                    ControlPlaneAttemptError::should_retry,
+                )
+                .await
+            {
+                Ok(event) => event,
+                Err(error) => {
+                    self.closed = true;
+                    return Err(error.into_source());
+                }
+            };
+
+            let state = self.state.lock().await;
+            match state.subscription.extract(event) {
+                Ok(Some(output)) => {
+                    self.retry.reset();
+                    return Ok(output);
+                }
+                Ok(None) => self.retry.reset(),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        subscription = state.subscription.name(),
+                        "sessions-manager control-plane subscription returned a terminal event"
+                    );
+                    self.closed = true;
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// Opens the stream without waiting for an event, so that a caller learns at once whether the
+    /// server accepted the subscription, rather than on the first event, which may come much
+    /// later or never.
+    ///
+    /// A failure is retried only as [`Self::next`] retries opening the first stream, and it ends
+    /// the subscription.
+    pub(crate) async fn open(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<(), SessionsManagerClientError> {
+        if self.closed {
+            return Err(SessionsManagerClientError::SubscriptionClosed);
+        }
+
+        self.retry
             .run_until(
                 deadline,
                 || {
                     let state = self.state.clone();
-                    async move { state.lock().await.next_event_attempt(deadline).await }
+                    async move { state.lock().await.ensure_open(deadline).await }
                 },
                 ControlPlaneAttemptError::should_retry,
             )
             .await
-        {
-            Ok(event) => event,
-            Err(error) => {
+            .map_err(|error| {
                 self.closed = true;
-                return Err(error.into_source());
-            }
-        };
-
-        let state = self.state.lock().await;
-        match state.subscription.extract(event) {
-            Ok(output) => {
-                self.retry.reset();
-                Ok(output)
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    subscription = state.subscription.name(),
-                    "sessions-manager control-plane subscription returned a terminal event"
-                );
-                self.closed = true;
-                Err(error)
-            }
-        }
+                error.into_source()
+            })
     }
 
     /// Drops the open stream, so the next [`Self::next`] subscribes again.
@@ -198,6 +234,35 @@ where
         &mut self,
         deadline: Option<Instant>,
     ) -> Result<ControlPlaneEvent, ControlPlaneAttemptError> {
+        self.ensure_open(deadline).await?;
+
+        let event = match self
+            .stream
+            .as_mut()
+            .expect("control-plane subscriber opened an event stream")
+            .next()
+            .await
+        {
+            Ok(Some(event)) => event,
+            Ok(None) => Err(SessionsManagerClientError::SseStreamEnded(
+                self.subscription.name(),
+            )),
+            Err(error) => Err(error),
+        };
+
+        // Any failure here — timeout, clean end-of-stream, or a decode error — means this stream
+        // is done; drop it so the next retry attempt reopens the subscription instead of reusing
+        // one that's known bad.
+        event
+            .inspect_err(|_| self.stream = None)
+            .map_err(ControlPlaneAttemptError::Stream)
+    }
+
+    /// Opens the stream if it isn't open.
+    async fn ensure_open(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<(), ControlPlaneAttemptError> {
         if self.stream.is_none() {
             tracing::debug!(
                 subscription = self.subscription.name(),
@@ -223,26 +288,7 @@ where
             self.opened_once = true;
         }
 
-        let event = match self
-            .stream
-            .as_mut()
-            .expect("control-plane subscriber opened an event stream")
-            .next()
-            .await
-        {
-            Ok(Some(event)) => event,
-            Ok(None) => Err(SessionsManagerClientError::SseStreamEnded(
-                self.subscription.name(),
-            )),
-            Err(error) => Err(error),
-        };
-
-        // Any failure here — timeout, clean end-of-stream, or a decode error — means this stream
-        // is done; drop it so the next retry attempt reopens the subscription instead of reusing
-        // one that's known bad.
-        event
-            .inspect_err(|_| self.stream = None)
-            .map_err(ControlPlaneAttemptError::Stream)
+        Ok(())
     }
 }
 
@@ -353,10 +399,14 @@ mod tests {
         fn extract(
             &self,
             event: ControlPlaneEvent,
-        ) -> Result<Self::Output, SessionsManagerClientError> {
+        ) -> Result<Option<Self::Output>, SessionsManagerClientError> {
             match event {
-                ControlPlaneEvent::Assignment(_) => Ok(()),
+                ControlPlaneEvent::Assignment(_) => Ok(Some(())),
                 ControlPlaneEvent::Superseded => Err(SessionsManagerClientError::Superseded),
+                ControlPlaneEvent::Matched(_)
+                | ControlPlaneEvent::Ended(_)
+                | ControlPlaneEvent::Admission(_)
+                | ControlPlaneEvent::Gone => Ok(None),
             }
         }
     }
@@ -370,6 +420,7 @@ mod tests {
             &self,
             _scope: &ServiceScope,
             _subscription: &AssignmentSubscription,
+            _subscription_options: Option<&str>,
         ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
             unreachable!("TestSubscription opens its own streams")
         }

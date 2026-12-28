@@ -13,14 +13,10 @@ publish.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-[features]
-default = []
-websocket = ["dep:tokio-tungstenite"]
-
 [dependencies]
-mirrord-protocol = { path = "../protocol" }
+mirrord-protocol.workspace = true
 
-tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+tokio.workspace = true
 rand.workspace = true
 actix-codec.workspace = true
 bincode.workspace = true
@@ -28,8 +24,10 @@ bytes.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 futures.workspace = true
-tokio-tungstenite = { workspace = true, optional = true }
+tokio-tungstenite.workspace = true
 tokio-util.workspace = true
+
+[dev-dependencies]
 rstest.workspace = true
 
 [lints]

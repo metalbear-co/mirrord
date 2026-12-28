@@ -1,8 +1,20 @@
 use std::os::unix::fs::PermissionsExt;
-use std::{collections::BTreeMap, fs, io::Read, ops::Not, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    ops::Not,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use flate2::read::GzDecoder;
 use futures::{SinkExt, StreamExt};
+use http::StatusCode;
 use mirrord_config::{
     LayerConfig,
     config::ConfigContext,
@@ -11,29 +23,36 @@ use mirrord_config::{
 use mirrord_operator::{
     client::{
         error::{OperatorApiError, OperatorOperation},
-        preview_sync::PreviewSyncConnection,
+        preview_sync::{PreviewSyncConnection, PreviewSyncError},
     },
     crd::preview::{
-        PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncInstall,
+        PreviewSyncConfig, PreviewSyncConfigError, PreviewSyncEntry, PreviewSyncPrepare,
+        PreviewSyncRestart, PreviewSyncRun,
     },
     sync::{
-        AppReport, AppState, InstallReport, InstallState, ManifestPath, PushMode, RejectReason,
+        AppReport, AppState, ManifestPath, PrepareReport, PrepareState, PushMode, RejectReason,
         SidecarState, SupervisorReport, SyncFrame, UnpairReason,
     },
 };
 use mirrord_progress::ProgressTracker;
 use mirrord_up::{
-    InstallConfig, RequestOrigin, RunConfig, RunType, ServiceMode, SubprocessCfg, SyncConfig,
-    SyncEntry, SyncRunConfig,
+    PrepareConfig, RequestOrigin, RunConfig, RunType, ServiceMode, SubprocessCfg, SyncConfig,
+    SyncEntry, SyncRestart, SyncRunConfig,
 };
-use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
+use notify::{RecursiveMode, Watcher};
+use tokio::{
+    io::DuplexStream,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{Message, protocol::Role},
 };
 
 use super::{
-    Connect, ServiceSync, Stop, SyncActivity, SyncDriver, WATCH_DEBOUNCE, WATCH_MAX_DELAY,
+    Connect, HandledBy, ServiceSync, Stop, SyncActivity, SyncDriver, WATCH_DEBOUNCE,
+    WATCH_MAX_DELAY,
 };
 use crate::error::CliError;
 
@@ -233,16 +252,33 @@ fn unpack(archive: &[u8]) -> Pushed {
         .collect()
 }
 
-/// A sync driver of `entries`, started, whose every connection reaches the test as an
-/// [`Operator`] on the returned channel.
+/// A sync driver of `entries`, for a pod whose app a supervisor runs, started, whose every
+/// connection reaches the test as an [`Operator`] on the returned channel.
 fn start(
     entries: Vec<SyncEntry>,
     watch: bool,
 ) -> (
     JoinHandle<CliError>,
     mpsc::UnboundedReceiver<Operator>,
-    tokio::sync::watch::Receiver<SyncActivity>,
+    watch::Receiver<SyncActivity>,
 ) {
+    start_with(entries, HandledBy::Supervisor, watch)
+}
+
+/// [`start`], for a pod that reports on a push as `handled_by` says.
+fn start_with(
+    entries: Vec<SyncEntry>,
+    handled_by: HandledBy,
+    watch: bool,
+) -> (
+    JoinHandle<CliError>,
+    mpsc::UnboundedReceiver<Operator>,
+    watch::Receiver<SyncActivity>,
+) {
+    if watch {
+        wait_for_earlier_fs_events();
+    }
+
     let (operators, operators_rx) = mpsc::unbounded_channel();
     let connect: Connect<DuplexStream> = Box::new(move || {
         let operators = operators.clone();
@@ -260,9 +296,52 @@ fn start(
         })
     });
 
-    let (driver, activity) =
-        SyncDriver::with_connect(connect, entries.into(), watch, ProgressTracker::null()).unwrap();
+    let (driver, activity) = SyncDriver::with_connect(
+        connect,
+        entries.into(),
+        handled_by,
+        watch,
+        watch::channel(ProgressTracker::null()).1,
+    )
+    .unwrap();
     (tokio::spawn(driver.run()), operators_rx, activity)
+}
+
+/// Waits until a file-system watcher has reported every change that the test made so far, so that
+/// the driver's watcher, which starts later, doesn't see them.
+///
+/// FSEvents on macOS can report a change from shortly before a watch started. The driver would then
+/// take the entry's new directory for a replaced one, and push it in full where the test expects an
+/// incremental push or none.
+fn wait_for_earlier_fs_events() {
+    let marker_dir = tempfile::tempdir().unwrap();
+    let (events_tx, events_rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let _ = events_tx.send(event);
+    })
+    .unwrap();
+    watcher
+        .watch(marker_dir.path(), RecursiveMode::NonRecursive)
+        .unwrap();
+    // FSEvents reports a volume's changes in order, so once the watcher reports this file, it has
+    // reported every earlier change too.
+    write(marker_dir.path(), "marker", "");
+
+    loop {
+        let event = events_rx
+            .recv_timeout(FRAME_TIMEOUT)
+            .expect("the watcher didn't report the marker file in time")
+            .unwrap();
+        // The watcher resolves symlinks, and macOS's temporary directory is behind one, so only the
+        // file name matches.
+        if event
+            .paths
+            .iter()
+            .any(|path| path.file_name().is_some_and(|name| name == "marker"))
+        {
+            break;
+        }
+    }
 }
 
 /// The next connection that the driver opens.
@@ -673,7 +752,7 @@ async fn a_replaced_sync_stops_without_reconnecting() {
 }
 
 /// `mirrord preview sync` runs no creation timeout while the preview pod is busy with work whose
-/// length the CLI can't predict, such as copying the image's files or an install, so the
+/// length the CLI can't predict, such as copying the image's files or `prepare`, so the
 /// activity says when the pod is busy, and counts every report of progress. The run succeeds only
 /// once the supervisor is done with the first push, so the activity says which push it handled.
 #[tokio::test]
@@ -683,12 +762,12 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
 
     let (sync, mut operators, mut activity) = start(vec![entry(local.path())], false);
     let mut operator = next_connection(&mut operators).await;
-    let next = async |activity: &mut tokio::sync::watch::Receiver<SyncActivity>| {
+    let next = async |activity: &mut watch::Receiver<SyncActivity>| {
         tokio::time::timeout(FRAME_TIMEOUT, activity.changed())
             .await
             .expect("the activity didn't change")
             .unwrap();
-        *activity.borrow_and_update()
+        activity.borrow_and_update().clone()
     };
 
     operator
@@ -714,20 +793,20 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
     assert_eq!(pushed.first_push, Some(1));
     assert!(pushed.busy.not());
 
-    let installing = SupervisorReport {
-        install: InstallReport {
-            state: InstallState::Running,
+    let preparing = SupervisorReport {
+        prepare: PrepareReport {
+            state: PrepareState::Running,
             error: None,
         },
         app: AppReport::default(),
         handled: None,
     };
-    operator.send(SyncFrame::Supervisor(installing)).await;
+    operator.send(SyncFrame::Supervisor(preparing)).await;
     assert!(next(&mut activity).await.busy);
 
     let running = SupervisorReport {
-        install: InstallReport {
-            state: InstallState::Succeeded,
+        prepare: PrepareReport {
+            state: PrepareState::Succeeded,
             error: None,
         },
         app: AppReport {
@@ -738,10 +817,37 @@ async fn the_activity_reports_busy_work_and_counts_progress() {
         handled: Some(1),
     };
     operator.send(SyncFrame::Supervisor(running.clone())).await;
-    let installed = next(&mut activity).await;
-    assert!(installed.busy.not());
-    assert_eq!(installed.handled, Some(1));
-    assert!(installed.install_failed.not());
+    let prepared = next(&mut activity).await;
+    assert!(prepared.busy.not());
+    assert_eq!(prepared.handled, Some(1));
+    assert!(prepared.prepare_failed.not());
+
+    sync.abort();
+}
+
+/// Without `run`, the preview pod runs its container's own command, and no supervisor reports
+/// which push it handled. `mirrord preview sync` returns only once a push counts as handled, so
+/// the push counts as handled as soon as the volume holds it.
+#[tokio::test]
+async fn a_push_into_a_pod_without_a_supervisor_counts_as_handled_once_applied() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "index.html", "v1");
+
+    let (sync, mut operators, mut activity) =
+        start_with(vec![entry(local.path())], HandledBy::Volume, false);
+    let mut operator = next_connection(&mut operators).await;
+    operator.pair_and_apply(1).await;
+
+    let applied = tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.first_push.is_some()),
+    )
+    .await
+    .expect("the push wasn't applied in time")
+    .unwrap()
+    .clone();
+    assert_eq!(applied.first_push, Some(1));
+    assert_eq!(applied.handled, Some(1));
 
     sync.abort();
 }
@@ -767,7 +873,7 @@ async fn an_app_that_keeps_failing_to_start_is_no_progress() {
     .progress;
 
     let report = |state, restarts, handled| SupervisorReport {
-        install: InstallReport::default(),
+        prepare: PrepareReport::default(),
         app: AppReport {
             state,
             restarts,
@@ -888,11 +994,23 @@ async fn watch_reconnects_after_every_broken_connection() {
     sync.abort();
 }
 
-/// The creation timeout doesn't run while the install runs. Once the operator unpairs the CLI
-/// because the sidecar is gone, the pod that ran the install may be gone too, so the CLI must
+/// The 503 that an operator answers while what the sync needs isn't there yet, as the websocket's
+/// open sees it.
+fn not_ready() -> Stop {
+    let mut status =
+        kube::core::Status::failure("no copy of the preview yet", "ServiceUnavailable");
+    status.code = 503;
+    Stop::from(OperatorApiError::KubeError {
+        error: kube::Error::Api(Box::new(status)),
+        operation: OperatorOperation::WebsocketConnection,
+    })
+}
+
+/// The creation timeout doesn't run while `prepare` runs. Once the operator unpairs the CLI
+/// because the sidecar is gone, the pod that ran `prepare` may be gone too, so the CLI must
 /// stop reporting the pod as busy, or the timeout would never run again if no pod comes back.
 #[tokio::test]
-async fn an_unpair_ends_the_busy_install() {
+async fn an_unpair_ends_the_busy_prepare() {
     let local = tempfile::tempdir().unwrap();
     write(local.path(), "app.js", "v1");
 
@@ -902,8 +1020,8 @@ async fn an_unpair_ends_the_busy_install() {
 
     operator
         .send(SyncFrame::Supervisor(SupervisorReport {
-            install: InstallReport {
-                state: InstallState::Running,
+            prepare: PrepareReport {
+                state: PrepareState::Running,
                 error: None,
             },
             app: AppReport::default(),
@@ -931,10 +1049,10 @@ async fn an_unpair_ends_the_busy_install() {
 }
 
 /// A broken connection delivers no `Unpaired`, and the CLI may not reach the operator again for
-/// a while, so the install that the connection reported running must stop keeping the creation
+/// a while, so the `prepare` that the connection reported running must stop keeping the creation
 /// timeout stopped too.
 #[tokio::test]
-async fn a_broken_connection_ends_the_busy_install() {
+async fn a_broken_connection_ends_the_busy_prepare() {
     let local = tempfile::tempdir().unwrap();
     write(local.path(), "app.js", "v1");
 
@@ -944,8 +1062,8 @@ async fn a_broken_connection_ends_the_busy_install() {
 
     operator
         .send(SyncFrame::Supervisor(SupervisorReport {
-            install: InstallReport {
-                state: InstallState::Running,
+            prepare: PrepareReport {
+                state: PrepareState::Running,
                 error: None,
             },
             app: AppReport::default(),
@@ -1101,15 +1219,15 @@ async fn a_change_under_two_local_directories_reaches_both_remotes() {
 }
 
 /// A service of a `mirrord-up.yaml` in `/repo` with the given `sync` entries, as
-/// `(local, remote)`, and `install`.
-fn service(entries: &[(&str, &str)], install: Option<InstallConfig>) -> SubprocessCfg {
+/// `(local, remote)`, and `prepare`. The preview runs `npm run dev` in `/app`.
+fn service(entries: &[(&str, &str)], prepare: Option<PrepareConfig>) -> SubprocessCfg {
     SubprocessCfg {
         config: LayerConfig::resolve(&mut ConfigContext::default()).unwrap(),
         service_name: Arc::from("frontend"),
         run: RunConfig {
             r#type: RunType::Exec,
             directory: None,
-            command: vec!["npm".to_owned(), "run".to_owned(), "dev".to_owned()],
+            command: vec!["npm".to_owned(), "start".to_owned()],
             pre_command: Vec::new(),
         },
         sync: Some(SyncConfig {
@@ -1121,30 +1239,34 @@ fn service(entries: &[(&str, &str)], install: Option<InstallConfig>) -> Subproce
                     ignore: Vec::new(),
                 })
                 .collect(),
-            run: SyncRunConfig {
-                command: None,
+            prepare,
+            run: Some(SyncRunConfig {
+                command: vec!["npm".to_owned(), "run".to_owned(), "dev".to_owned()],
                 directory: Some("/app".to_owned()),
-            },
-            install,
-            restart_on_change: false,
+                restart: SyncRestart::OnSync,
+            }),
         }),
         mode: ServiceMode::default().into(),
         incoming: ServiceMode::default(),
         db_branches_origin: RequestOrigin::Config,
         queues_origin: RequestOrigin::Config,
+        task_driven: false,
+        replace_task: false,
+        autoscale_origin: None,
     }
 }
 
-/// `install.on_change` globs are local paths, which `mirrord preview sync` resolved against the
-/// directory of `mirrord-up.yaml`, but the preview pod matches them against its own files, so
-/// each must become the same glob under the `remote` that holds the files. The app runs
-/// `run.command` unless `sync.run.command` replaces it.
+/// `prepare.triggered_by` globs are local paths, which `mirrord preview sync` resolved against
+/// the directory of `mirrord-up.yaml`, but the preview pod matches them against its own files, so
+/// each must become the same glob under the `remote` that holds the files. Without `sync.run`,
+/// the preview keeps its image's command rather than taking `run.command`, which runs the service
+/// on the developer's machine.
 #[test]
-fn on_change_globs_match_the_pushed_files_in_the_container() {
-    let install = InstallConfig {
+fn triggered_by_globs_match_the_synced_files_in_the_container() {
+    let prepare = PrepareConfig {
         command: vec!["npm".to_owned(), "ci".to_owned()],
         directory: Some("/app/packages".to_owned()),
-        on_change: vec![
+        triggered_by: vec![
             "/repo/frontend/package-lock.json".into(),
             "/repo/backend/../frontend/./packages/ui/**/*.json".into(),
             "/repo/frontend/**/requirements*.txt".into(),
@@ -1153,7 +1275,7 @@ fn on_change_globs_match_the_pushed_files_in_the_container() {
     };
     let frontend = service(
         &[("frontend", "/app"), ("frontend/packages/ui", "/ui")],
-        Some(install),
+        Some(prepare),
     );
 
     let sync = ServiceSync::of_service(&frontend).unwrap().unwrap();
@@ -1170,11 +1292,14 @@ fn on_change_globs_match_the_pushed_files_in_the_container() {
                     remote: "/ui".to_owned()
                 },
             ],
-            run_command: frontend.run.command.clone(),
-            working_dir: Some("/app".to_owned()),
-            install: Some(PreviewSyncInstall {
+            run: Some(PreviewSyncRun {
+                command: vec!["npm".to_owned(), "run".to_owned(), "dev".to_owned()],
+                working_dir: Some("/app".to_owned()),
+                restart: PreviewSyncRestart::OnSync,
+            }),
+            prepare: Some(PreviewSyncPrepare {
                 command: vec!["npm".to_owned(), "ci".to_owned()],
-                on_change: vec![
+                triggered_by: vec![
                     "/app/package-lock.json".to_owned(),
                     "/ui/**/*.json".to_owned(),
                     "/app/**/requirements*.txt".to_owned(),
@@ -1182,31 +1307,28 @@ fn on_change_globs_match_the_pushed_files_in_the_container() {
                 persist: vec!["/usr/local/lib/node".to_owned()],
                 working_dir: Some("/app/packages".to_owned()),
             }),
-            restart_on_change: false,
         }
     );
 
-    let mut own_command = frontend;
-    let dev_server = vec!["npx".to_owned(), "next".to_owned(), "dev".to_owned()];
-    own_command.sync.as_mut().unwrap().run.command = Some(dev_server.clone());
-    let sync = ServiceSync::of_service(&own_command).unwrap().unwrap();
-    assert_eq!(sync.config.run_command, dev_server);
+    let mut image_command = service(&[("frontend", "/app")], None);
+    image_command.sync.as_mut().unwrap().run = None;
+    let sync = ServiceSync::of_service(&image_command).unwrap().unwrap();
+    assert_eq!(sync.config.run, None);
 }
 
-/// The preview pod only has the pushed files, runs its command itself and has no local process,
-/// and one pod gets one push, so a glob outside every `local`, a `run.command` that runs as a
-/// container or after a `pre_command` when the preview has no command of its own, settings that
-/// the pod can't mount, an idle start, more than one replica and a CronJob target must fail
-/// before anything changes in the cluster.
+/// The preview pod only has the synced files, runs `prepare` only under the supervisor that `run`
+/// starts, and the CLI syncs into one running pod, so a glob outside every `local`, a `prepare`
+/// without `run`, settings that the pod can't mount, an idle start, more than one replica and a
+/// CronJob target must fail before anything changes in the cluster.
 #[test]
 fn settings_that_a_sync_preview_cannot_run_are_refused() {
     let with_glob = |glob: &str| {
         service(
             &[("frontend", "/app")],
-            Some(InstallConfig {
+            Some(PrepareConfig {
                 command: vec!["npm".to_owned(), "ci".to_owned()],
                 directory: None,
-                on_change: vec![glob.into()],
+                triggered_by: vec![glob.into()],
                 persist: Vec::new(),
             }),
         )
@@ -1220,33 +1342,20 @@ fn settings_that_a_sync_preview_cannot_run_are_refused() {
         assert!(
             matches!(
                 ServiceSync::of_service(&with_glob(glob)),
-                Err(CliError::PreviewSyncOnChangeOutsideLocal(refused)) if refused == Path::new(glob)
+                Err(CliError::PreviewSyncTriggeredByOutsideLocal(refused)) if refused == Path::new(glob)
             ),
             "{glob}"
         );
     }
 
-    let mut container = service(&[("frontend", "/app")], None);
-    container.run.r#type = RunType::Container;
+    let mut prepare_without_run = with_glob("/repo/frontend/package-lock.json");
+    prepare_without_run.sync.as_mut().unwrap().run = None;
     assert!(matches!(
-        ServiceSync::of_service(&container),
-        Err(CliError::PreviewSyncContainerRun)
+        ServiceSync::of_service(&prepare_without_run),
+        Err(CliError::PreviewSyncConfigInvalid(
+            PreviewSyncConfigError::PrepareWithoutRun
+        ))
     ));
-
-    let mut pre_command = service(&[("frontend", "/app")], None);
-    pre_command.run.pre_command = vec!["npm".to_owned(), "run".to_owned(), "build".to_owned()];
-    assert!(matches!(
-        ServiceSync::of_service(&pre_command),
-        Err(CliError::PreviewSyncPreCommand)
-    ));
-
-    // A preview with a command of its own runs neither `run.command` nor `run.pre_command`, so
-    // they can serve `mirrord up` as they like.
-    for mut own_command in [container, pre_command] {
-        own_command.sync.as_mut().unwrap().run.command =
-            Some(vec!["npm".to_owned(), "run".to_owned(), "dev".to_owned()]);
-        assert!(ServiceSync::of_service(&own_command).is_ok());
-    }
 
     let mut start_idle = service(&[("frontend", "/app")], None);
     start_idle.config.feature.preview.idle.start_idle = true;
@@ -1333,10 +1442,45 @@ async fn a_full_push_that_fails_to_pack_after_the_exchange_frees_the_pod() {
     );
 }
 
+/// Without `--watch`, a connection that breaks for any other reason than a 503 is retried once
+/// and then fails the sync: an operator that went away needn't hold the start until its timeout.
+#[tokio::test]
+async fn a_broken_connection_is_retried_once_without_watch() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let connect: Connect<DuplexStream> = Box::new({
+        let attempts = attempts.clone();
+        move || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Err(Stop::Disconnected(Box::new(
+                    PreviewSyncError::Closed.into(),
+                )))
+            })
+        }
+    });
+    let (driver, _activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        watch::channel(ProgressTracker::null()).1,
+    )
+    .unwrap();
+
+    tokio::time::timeout(FRAME_TIMEOUT, driver.run())
+        .await
+        .expect("the sync ends after one retry");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
 /// A connection that the operator or the API server refuses with a 4xx, such as for a missing
 /// certificate, a refused license or a role without `previews/sync`, fails the sync with the
 /// reason at once. Retrying it would only print warnings, and during the start it would end in a
-/// timeout that hides the reason. A request timeout, a rate limit and a server error may pass.
+/// timeout that hides the reason. A request timeout, a rate limit and a server error may pass,
+/// and a 503 says to wait (see [`super::Stop::NotReady`]).
 #[test]
 fn a_refused_connection_isnt_retried() {
     let stop = |code| {
@@ -1348,10 +1492,178 @@ fn a_refused_connection_isnt_retried() {
         })
     };
 
-    for code in [400, 401, 403, 404, 409] {
-        assert!(matches!(stop(code), Stop::Fatal(_)), "{code}");
+    for code in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::CONFLICT,
+    ] {
+        assert!(matches!(stop(code.as_u16()), Stop::Fatal(_)), "{code}");
     }
-    for code in [408, 429, 500, 503] {
-        assert!(matches!(stop(code), Stop::Disconnected(_)), "{code}");
+    for code in [
+        StatusCode::REQUEST_TIMEOUT,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::BAD_GATEWAY,
+    ] {
+        assert!(
+            matches!(stop(code.as_u16()), Stop::Disconnected(_)),
+            "{code}"
+        );
     }
+    assert!(matches!(
+        stop(StatusCode::SERVICE_UNAVAILABLE.as_u16()),
+        Stop::NotReady(_)
+    ));
+
+    // The API server's own plain-text 503, while the operator's pod restarts or its APIService
+    // has no endpoints, has no `Status` body, so it is a broken connection, retried once without
+    // `--watch`, and not the operator's "not ready yet".
+    let bare = Stop::from(OperatorApiError::KubeError {
+        error: kube::Error::UpgradeConnection(
+            kube::client::UpgradeConnectionError::ProtocolSwitch(
+                http::StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ),
+        operation: OperatorOperation::WebsocketConnection,
+    });
+    assert!(matches!(bare, Stop::Disconnected(_)));
+}
+
+/// While the operator answers "not ready yet", the sync asks again every `NOT_READY_POLL`, not
+/// with the doubling wait of a broken connection, so a Default cluster that gets the preview's
+/// copy late in the creation timeout is still noticed in time. The last answer stays in the
+/// activity for the timeout to report, and a connection the operator takes clears it.
+#[tokio::test(start_paused = true)]
+async fn a_start_that_isnt_ready_polls_and_keeps_the_reason() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    // Four refusals take 8 s at the fixed poll and 1 + 2 + 4 + 8 = 15 s with the doubling wait,
+    // which also outlasts `next_connection`'s timeout.
+    let refusals = 4;
+    let (operators, mut operators_rx) = mpsc::unbounded_channel();
+    let connect: Connect<DuplexStream> = Box::new({
+        let attempts = attempts.clone();
+        move || {
+            let operators = operators.clone();
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if attempt < refusals {
+                    return Err(not_ready());
+                }
+                let (cli, operator) = tokio::io::duplex(1 << 20);
+                let (cli, operator) = tokio::join!(
+                    WebSocketStream::from_raw_socket(cli, Role::Client, None),
+                    WebSocketStream::from_raw_socket(operator, Role::Server, None),
+                );
+                let _ = operators.send(Operator {
+                    socket: operator,
+                    held: BTreeMap::new(),
+                });
+                Ok(PreviewSyncConnection::new(cli))
+            })
+        }
+    });
+    let (driver, mut activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        watch::channel(ProgressTracker::null()).1,
+    )
+    .unwrap();
+    let started = tokio::time::Instant::now();
+    let sync = tokio::spawn(driver.run());
+
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| {
+            activity
+                .not_ready
+                .as_deref()
+                .is_some_and(|reason| reason.contains("no copy of the preview yet"))
+        }),
+    )
+    .await
+    .expect("the activity doesn't say why the sync waits")
+    .unwrap();
+
+    let operator = next_connection(&mut operators_rx).await;
+    let waited = started.elapsed();
+    assert!(
+        waited <= super::NOT_READY_POLL * refusals as u32,
+        "the sync waited {waited:?} for {refusals} refusals"
+    );
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.not_ready.is_none()),
+    )
+    .await
+    .expect("the activity still says the sync waits after the operator took it")
+    .unwrap();
+
+    drop(operator);
+    sync.abort();
+}
+
+/// A connection that fails for another reason after the operator answered "not ready yet" ends
+/// the wait for the operator: the activity drops the answer, so a start that times out later
+/// doesn't report a 503 that no longer holds.
+#[tokio::test(start_paused = true)]
+async fn another_failure_after_a_refusal_drops_the_reason() {
+    let local = tempfile::tempdir().unwrap();
+    write(local.path(), "app.js", "v1");
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let connect: Connect<DuplexStream> = Box::new({
+        let attempts = attempts.clone();
+        move || {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                match attempt {
+                    0 => Err(not_ready()),
+                    // The API server's own plain-text 503: a broken connection, retried once
+                    // without `--watch`.
+                    1 => Err(Stop::from(OperatorApiError::KubeError {
+                        error: kube::Error::UpgradeConnection(
+                            kube::client::UpgradeConnectionError::ProtocolSwitch(
+                                http::StatusCode::SERVICE_UNAVAILABLE,
+                            ),
+                        ),
+                        operation: OperatorOperation::WebsocketConnection,
+                    })),
+                    _ => std::future::pending().await,
+                }
+            })
+        }
+    });
+    let (driver, mut activity) = SyncDriver::with_connect(
+        connect,
+        vec![entry(local.path())].into(),
+        HandledBy::Supervisor,
+        false,
+        watch::channel(ProgressTracker::null()).1,
+    )
+    .unwrap();
+    let sync = tokio::spawn(driver.run());
+
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.not_ready.is_some()),
+    )
+    .await
+    .expect("the activity doesn't say why the sync waits")
+    .unwrap();
+    tokio::time::timeout(
+        FRAME_TIMEOUT,
+        activity.wait_for(|activity| activity.not_ready.is_none()),
+    )
+    .await
+    .expect("the activity still names the 503 after a failure of another kind")
+    .unwrap();
+
+    sync.abort();
 }

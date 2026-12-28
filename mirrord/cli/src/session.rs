@@ -3,11 +3,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use http::StatusCode;
 use kube::{Api, api::ListParams};
 use mirrord_analytics::NullReporter;
 use mirrord_config::{LayerConfig, config::ConfigContext};
 use mirrord_operator::{
-    client::{MaybeClientCert, NoClientCert, OperatorApi, error::OperatorOperation},
+    client::{
+        MaybeClientCert, NoClientCert, OperatorAccess, OperatorApi, error::OperatorOperation,
+    },
     crd::{Session as OperatorStatusSession, SessionCrd, escape_field_selector_value},
 };
 use mirrord_progress::{NullProgress, messages::AGENT_OPERATOR_HINT};
@@ -267,7 +270,7 @@ async fn merged_sessions(
     Ok((rows, operator_not_found))
 }
 
-async fn load_sessions() -> Result<Vec<SessionConnection>, CliError> {
+pub(crate) async fn load_sessions() -> Result<Vec<SessionConnection>, CliError> {
     let sessions_dir = sessions_dir()
         .ok_or_else(|| CliError::Session("could not determine home directory".to_owned()))?;
     let mut sessions = Vec::new();
@@ -314,12 +317,14 @@ async fn load_remote_sessions(
     let current_namespace = match (common.all_namespaces, &layer_config.target.namespace) {
         (true, _) => None,
         (false, Some(namespace)) => Some(namespace.clone()),
-        (false, None) => Some(
-            crate::kube::kube_client_from_layer_config(&layer_config)
-                .await?
-                .default_namespace()
-                .to_owned(),
-        ),
+        // A login names no namespace, so it lists everywhere the operator lets this user see,
+        // where a kubeconfig has a current namespace to fall back on.
+        (false, None) => {
+            match OperatorApi::<NoClientCert>::base_client_config(&layer_config).await? {
+                (_, OperatorAccess::Login(_)) => None,
+                (config, OperatorAccess::Kubeconfig { .. }) => Some(config.default_namespace),
+            }
+        }
     };
 
     let progress = NullProgress {};
@@ -339,7 +344,9 @@ async fn load_remote_sessions(
         // Match on the HTTP code, not `Status::is_not_found`/`is_forbidden`, as they rely on the
         // `reason` string, which is not available for an empty body `404` from an un-upgraded
         // operator.
-        Err(kube::Error::Api(status)) if status.code == 403 || status.code == 404 => {
+        Err(kube::Error::Api(status))
+            if status.code == StatusCode::FORBIDDEN || status.code == StatusCode::NOT_FOUND =>
+        {
             tracing::debug!(
                 code = status.code,
                 "active-sessions API unavailable, falling back to operator status"
@@ -540,12 +547,14 @@ async fn delete_remote_session_with_name(
 ) -> Result<bool, CliError> {
     match session_api.delete(session_name, &Default::default()).await {
         Ok(_) => Ok(true),
-        Err(kube::Error::Api(status)) if status.code == 404 && status.reason.contains("parse") => {
+        Err(kube::Error::Api(status))
+            if status.code == StatusCode::NOT_FOUND && status.reason.contains("parse") =>
+        {
             Err(CliError::Session(
                 "remote session management is not supported by this operator".to_owned(),
             ))
         }
-        Err(kube::Error::Api(status)) if status.code == 404 => Ok(false),
+        Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => Ok(false),
         Err(error) => Err(CliError::Session(format!(
             "failed to kill remote session `{session_name}`: {error}"
         ))),

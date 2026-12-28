@@ -2,16 +2,13 @@
 #![deny(unused_crate_dependencies)]
 
 //! <!--${internal}-->
-//! To generate the `mirrord-schema.json` file see
-//! `tests::check_schema_file_exists_and_is_valid_or_create_it`.
-//!
-//! Remember to re-generate the `mirrord-schema.json` if you make **ANY** changes to this lib,
-//! including if you only made documentation changes.
+//! Remember to regenerate `mirrord-schema.json` with `bazel run //mirrord/config:write_schema` if
+//! you make **ANY** changes to this lib, including if you only made documentation changes, or
+//! `//mirrord/config:write_schema_test` fails.
 pub mod agent;
 pub mod ci;
 pub mod config;
 pub mod container;
-pub mod debug_hold;
 pub mod env_key;
 pub mod experimental;
 pub mod external_proxy;
@@ -25,7 +22,13 @@ pub mod target;
 pub mod template;
 pub mod util;
 
-use std::{collections::HashMap, ffi::OsStr, io::Read, ops::Not, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::OsStr,
+    io::Read,
+    ops::Not,
+    path::Path,
+};
 
 use base64::prelude::*;
 use config::{ConfigContext, ConfigError, MirrordConfig};
@@ -42,12 +45,14 @@ use feature::{
         },
         outgoing::OutgoingFilterConfig,
     },
+    preview::PreviewTtl,
     split_queues::QueueKind,
 };
 use k8s_openapi::api::core::v1::PodSpec;
 use mirrord_analytics::CollectAnalytics;
 use mirrord_config_derive::MirrordConfig;
 use mirrord_protocol::tcp::JsonPathQuery;
+use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use target::Target;
@@ -118,15 +123,24 @@ pub const MIRRORD_LAYER_READY: &str = "MIRRORD_LAYER_READY";
 /// own code runs, until an IDE releases it. `mirrord up --debug` sets it on each named service's
 /// `mirrord exec`, and only `exec` reads it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels on.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels on.
 pub const MIRRORD_DEBUG_HOLD: &str = "MIRRORD_DEBUG_HOLD";
 
 /// Environment variable asking the layer to hold the program for a debugger: the pid of the one
 /// process whose layer holds. Linux and macOS `mirrord exec` sets it to its own pid, which
 /// `execve` hands to the program, and the layer removes it.
 ///
-/// Experimental, like `--debug`. [`debug_hold`] has how the hold travels.
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
 pub const MIRRORD_LAYER_DEBUG_HOLD: &str = "MIRRORD_LAYER_DEBUG_HOLD";
+
+/// Environment variable handing `mirrord exec` the address of the .NET diagnostic port that
+/// `mirrord up --debug` serves for the service: a named pipe's name on Windows, a Unix socket's
+/// path elsewhere. `exec` merges it into the program's `DOTNET_DiagnosticPorts`, so each .NET
+/// runtime in the program's tree pauses at its startup until an IDE releases it. Only `exec`
+/// reads it, and the program never gets it.
+///
+/// Experimental, like `--debug`. `mirrord_debug_hold::env` has how the hold travels.
+pub const MIRRORD_DEBUG_DOTNET_PORT: &str = "MIRRORD_DEBUG_DOTNET_PORT";
 
 /// Environment variable controlling Windows layer crash reporting.
 ///
@@ -153,6 +167,20 @@ pub const MIRRORD_LAYER_CRASH_MONITOR_ADDR: &str = "MIRRORD_LAYER_CRASH_MONITOR_
 /// presence tells the Windows crash monitor to remove that directory on a clean session exit, while
 /// a crash keeps the bundle.
 pub const MIRRORD_CRASH_EPHEMERAL_DIR: &str = "MIRRORD_CRASH_EPHEMERAL_DIR";
+
+/// Default value of [`LayerConfig::skip_sip`].
+///
+/// Keep the list in the field's documentation in sync with this one.
+const DEFAULT_SKIP_SIP: &[&str] = &[
+    "git",
+    "/usr/sbin/networksetup",
+    "/usr/bin/pbcopy",
+    "/usr/bin/pbpaste",
+    "/usr/bin/codesign",
+    "/usr/sbin/kextstat",
+    "/usr/bin/kmutil",
+    "/usr/bin/profiles",
+];
 
 /// # Getting Started
 ///
@@ -440,10 +468,12 @@ pub struct LayerConfig {
     ///
     /// Controls multi-cluster session behavior when connecting to a multi-cluster Primary
     /// operator. When set to `false`, forces a single-cluster session on the Primary cluster
-    /// instead of creating a multi-cluster session that spans all workload clusters. The Primary
+    /// instead of creating a multi-cluster session that spans the workload clusters. The Primary
     /// has to run workloads itself for that: a management-only Primary
     /// (`operator.multiCluster.managementOnly=true`) rejects the session.
     /// When `true` or unset, multi-cluster sessions are used when the operator supports them.
+    /// `true` is refused when the Primary can't run the session on its workload clusters, for
+    /// example a label target with an operator older than `3.249.0`.
     #[config(env = "MIRRORD_MULTI_CLUSTER", plan = Enterprise)]
     pub multi_cluster: Option<bool>,
 
@@ -559,7 +589,7 @@ pub struct LayerConfig {
 
     /// ## use_proxy {#root-use_proxy}
     ///
-    /// When disabled, mirrord will remove `HTTP[S]_PROXY` env variables before
+    /// When disabled, mirrord will remove `HTTP[S]_PROXY` and `ALL_PROXY` env variables before
     /// doing any network requests. This is useful when the system sets a proxy
     /// but you don't want mirrord to use it.
     /// This also applies to the mirrord process (as it just removes the env).
@@ -578,11 +608,13 @@ pub struct LayerConfig {
     /// When patching is skipped, mirrord will no longer be able to load into
     /// the process and its child processes.
     ///
-    /// Defaults to `{ "skip_sip": "git" }`
+    /// Defaults to `{ "skip_sip": ["git", "/usr/sbin/networksetup", "/usr/bin/pbcopy",
+    /// "/usr/bin/pbpaste", "/usr/bin/codesign", "/usr/sbin/kextstat", "/usr/bin/kmutil",
+    /// "/usr/bin/profiles"] }`
     ///
     /// When specified, the given value will replace the default list rather than
     /// being added to.
-    #[config(env = "MIRRORD_SKIP_SIP", default = VecOrSingle::Single("git".to_owned()), plan = Oss)]
+    #[config(env = "MIRRORD_SKIP_SIP", default = DEFAULT_SKIP_SIP.iter().map(ToString::to_string).collect::<Vec<_>>(), plan = Oss)]
     pub skip_sip: VecOrSingle<String>,
 
     /// ## startup_retry {#root-startup_retry}
@@ -621,6 +653,22 @@ pub struct LayerConfig {
     /// }
     /// ```
     ///
+    /// A session started with [`share`](#root-share) doesn't need that `header_filter`, because
+    /// it filters on its key on its own: it steals the HTTP requests whose W3C `baggage` header is
+    /// exactly `mirrord-session=<key>`, because share-ingress sets that header on every request
+    /// it forwards, replacing any `baggage` the request had. A custom `http_filter` still applies,
+    /// so a shared session steals a request that matches the filter or that carries the key.
+    /// Without a custom filter, a shared session steals only the requests that carry the key, not
+    /// the whole port. `http_filter.ports` still limits the ports. A session without `share`
+    /// keeps its configured filter, so a service that the shared service calls, such as
+    /// `payments` behind a shared `web`, runs without `share` and with the `header_filter` above,
+    /// which also matches a `baggage` header that carries other members.
+    ///
+    /// The key of a shared session may hold only printable ASCII characters other than a space,
+    /// `"`, `%`, `,`, `;` and `\`, because share-ingress sends it as it is in `baggage`, where
+    /// the others would end the value or change its meaning: receivers percent-decode a value
+    /// with `%`. A service that forwards the member must keep its value as it is.
+    ///
     /// The key itself is [templated](#root-templating-key), so instead of a literal it can be
     /// derived from another variable. Using `git_branch` gives each branch its own session
     /// without passing a key per run:
@@ -638,6 +686,34 @@ pub struct LayerConfig {
     /// 4. Fallback: A unique key is randomly generated if no other option is provided
     #[config(nested, plan = Oss)]
     pub key: EnvKey,
+
+    /// ## share {#root-share}
+    ///
+    /// Prints a temporary HTTPS link to this session. People who open the link reach the service
+    /// on your machine, and the target's own service in the cluster whenever a request doesn't
+    /// reach your machine, so the cluster's access rules for share links protect both. Needs the
+    /// Team or Enterprise mirrord operator, share-ingress in the cluster, and
+    /// `feature.network.incoming.mode` set to `"steal"`. Share links don't work with
+    /// `feature.copy_target` yet.
+    ///
+    /// The link reaches the target through the Kubernetes Service named after it, so the namespace
+    /// must have a Service with the target's name, such as Service `web` for target
+    /// `deployment/web`. The link opens the first port in `feature.network.incoming.ports` that
+    /// this Service exposes: with `ports = [3000, 9000]` and a Service that exposes only 9000, the
+    /// link opens 9000. Without that list, the link opens one of the ports that the target
+    /// container declares, that mirrord steals and that the Service leads to: the one behind the
+    /// Service's port 80, or else behind the Service's first such port. mirrord prints the link
+    /// before your application starts. Requests through the link reach your application while it
+    /// listens on that port, and the service running in the cluster otherwise: before your
+    /// application listens, after it stops listening, until the session ends after mirrord exits,
+    /// and on target pods that the session's agent doesn't run on. The link lasts as long as the
+    /// session; starting the session again creates a different link.
+    ///
+    /// `mirrord exec --share` turns it on, and so does the environment variable
+    /// `MIRRORD_SHARE=true`. Other commands, such as `mirrord dump` and `mirrord port-forward`,
+    /// refuse to run with it.
+    #[config(env = "MIRRORD_SHARE", default = false, plan = Team)]
+    pub share: bool,
 
     /// ## traceparent {#root-traceparent}
     ///
@@ -701,6 +777,33 @@ impl LayerConfig {
         Ok(encoded)
     }
 
+    /// Serializes the resolved config in the shape [`LayerFileConfig`] can parse.
+    ///
+    /// `verify-config --resolved` is also a way to run mirrord's config generation from the
+    /// outside: users can inspect the final `resolved_config`, save it to a file, and then use it
+    /// with `mirrord exec -f <file>`. `mirrord up` also merges its services' patches into this
+    /// shape before it parses the result as a config file again.
+    ///
+    /// The file schema has `deny_unknown_fields`, and it doesn't accept one thing that the resolved
+    /// config holds, so this patches just the JSON instead of the config types:
+    /// - `key`: [`LayerConfig`] stores it as an [`EnvKey`], so normal serialization keeps whether
+    ///   it was generated or provided. Config files only accept `key` as a plain string, so it is
+    ///   replaced by its string. A `key_generated` field wouldn't work either: once the user saves
+    ///   the output to a file, `mirrord exec` parses it as [`LayerFileConfig`], which rejects the
+    ///   unknown field.
+    ///
+    /// [`Self::encode`] doesn't use this: the layer and the proxies need `key` as it is.
+    pub fn as_file_config(&self) -> Result<serde_json::Value, serde_json::Error> {
+        let mut value = serde_json::to_value(self)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "key".to_owned(),
+                serde_json::Value::String(self.key.as_str().to_owned()),
+            );
+        }
+        Ok(value)
+    }
+
     /// Resolves the config from the environment variables.
     ///
     /// On success, returns the config and a [`ConfigContext`] that holds warnings.
@@ -710,7 +813,18 @@ impl LayerConfig {
     /// [`LayerConfig::decode`]. It resolves the config from scratch.
     pub fn resolve(context: &mut ConfigContext) -> Result<Self, ConfigError> {
         let mut config = if let Ok(path) = context.get_env(Self::FILE_PATH_ENV) {
-            LayerFileConfig::from_path(path, context)?.generate_config(context)?
+            LayerFileConfig::from_path(&path, context)
+                .map_err(|error| match error {
+                    FromFileError::Read(error) => ConfigError::ReadFile {
+                        path: path.into(),
+                        error,
+                    },
+                    error => ConfigError::LoadFile {
+                        path: path.into(),
+                        error: error.into(),
+                    },
+                })?
+                .generate_config(context)?
         } else {
             LayerFileConfig::default().generate_config(context)?
         };
@@ -816,7 +930,15 @@ impl LayerConfig {
     }
 
     /// Applies enabled fixes to environment variables fetched from the target.
+    ///
+    /// Always removes [`APP_ARGV_ENV`] and [`APP_ARGV_ERROR_ENV`], the task's command line, or why
+    /// there is none, that a serverless workload companion serves along with the environment.
+    /// They aren't part of the task's environment, and `mirrord exec` asks for them on its own
+    /// when `mirrord up` wants the task's arguments.
     pub fn sanitize_remote_env(&self, env: &mut HashMap<String, String>) {
+        env.remove(APP_ARGV_ENV);
+        env.remove(APP_ARGV_ERROR_ENV);
+
         if self.feature.magic.java_agents
             && let Some(options) = env.get_mut(JAVA_OPTIONS_ENV)
             && let Some(sanitized) = without_java_agents(options)
@@ -946,25 +1068,153 @@ impl LayerConfig {
         Ok(())
     }
 
+    /// The session key that this session's HTTP filter matches in addition to its own filter, set
+    /// only for a [`share`](Self::share)d session in mode `steal` (see
+    /// [`HttpFilterConfig::for_shared_session`](feature::network::incoming::http_filter::HttpFilterConfig::for_shared_session)).
+    ///
+    /// share-ingress tags each request it forwards with this key, so a shared session must steal
+    /// those requests while other cluster traffic keeps reaching the target. Sessions that are not
+    /// shared keep their configured filter, or steal the whole port when none is set.
+    ///
+    /// It is computed from the final config instead of stored, so a profile that changes
+    /// `incoming.mode`, or a later `--share`, can't leave a stale value.
+    pub fn shared_session_key(&self) -> Option<&str> {
+        (self.share && self.feature.network.incoming.is_steal()).then(|| self.key.as_str())
+    }
+
+    /// Verifies the settings of a session started with [`share`](Self::share), as part of
+    /// [`Self::verify`].
+    ///
+    /// Its errors are [`ConfigError::Share`], whose messages are written for the user, so the CLI
+    /// shows them as they are.
+    fn verify_share(&self) -> Result<(), ConfigError> {
+        if self.share.not() {
+            return Ok(());
+        }
+        let incoming = &self.feature.network.incoming;
+        if incoming
+            .ports
+            .as_ref()
+            .is_some_and(|ports| ports.is_empty())
+        {
+            return Err(ConfigError::Share("The share link has no port to open, because feature.network.incoming.ports is empty. Add the port that the link should open to feature.network.incoming.ports.".to_owned()));
+        }
+        if incoming.is_steal().not() {
+            return Err(ConfigError::Share("Can't share this session yet: share links need incoming mode 'steal'. Support for mirror and incoming - off is planned, contact us in case you need it sooner.".to_owned()));
+        }
+        if self.operator == Some(false) {
+            return Err(ConfigError::Share("Share links need a Team or Enterprise mirrord operator, and `operator` is `false` in your configuration. Set it to `true` to share this session.".to_owned()));
+        }
+        if self.feature.copy_target.enabled {
+            return Err(ConfigError::Share(
+                "Share links aren't supported with copy_target yet.".to_owned(),
+            ));
+        }
+        // share-ingress sends the key as it is in `baggage`, and the shared session's filter
+        // matches it as it is, so the key must be a valid baggage value that no receiver decodes.
+        if let Some(invalid) = self
+            .key
+            .as_str()
+            .chars()
+            .find(|c| c.is_ascii_graphic().not() || matches!(c, '"' | '%' | ',' | ';' | '\\'))
+        {
+            return Err(ConfigError::Share(format!(
+                "The session key can't be shared, because it contains {invalid:?}. A shared session's key may hold only printable ASCII characters other than a space, '\"', '%', ',', ';' and '\\'."
+            )));
+        }
+        if let Some(ports) = &incoming.ports {
+            let reasons: Vec<_> = ports
+                .iter()
+                .filter_map(|&port| {
+                    let reason = if port == 0 {
+                        "it is 0"
+                    } else if incoming.ignore_ports.contains(&port) {
+                        "feature.network.incoming.ignore_ports contains it"
+                    } else if incoming
+                        .http_filter
+                        .ports
+                        .as_ref()
+                        .is_some_and(|filter_ports| filter_ports.contains(&port).not())
+                    {
+                        "feature.network.incoming.http_filter.ports doesn't contain it"
+                    } else {
+                        return None;
+                    };
+                    Some(format!("port {port}, because {reason}"))
+                })
+                .collect();
+            if reasons.len() == ports.len() {
+                return Err(ConfigError::Share(format!(
+                    "The share link can't open any port in feature.network.incoming.ports: {}. Add a port that the link can open to feature.network.incoming.ports.",
+                    reasons.join("; ")
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Verifies `target.tag_filter` and `target.jq_filter`.
+    ///
+    /// Only the sessions-manager hosted by the operator selects tasks by their tags. The
+    /// standalone and MetalBear Cloud ones would pair the session with any task of the service,
+    /// so the filters are refused unless `operator` is `true`. Whether the regexes and the jq
+    /// program are valid is left to the operator, which compiles them and refuses the session
+    /// with a message naming the filter.
+    pub fn verify_task_selector(&self) -> Result<(), ConfigError> {
+        let TargetConfig {
+            path,
+            tag_filter,
+            jq_filter,
+            ..
+        } = &self.target;
+        let setting = match (tag_filter, jq_filter) {
+            (None, None) => return Ok(()),
+            (Some(_), _) => "target.tag_filter",
+            (None, Some(_)) => "target.jq_filter",
+        };
+
+        if matches!(path, Some(Target::Serverless(_))).not() {
+            return Err(ConfigError::ConflictAt {
+                setting: setting.into(),
+                message: format!("`{setting}` is supported only with serverless targets."),
+            });
+        }
+
+        if self.operator != Some(true) {
+            return Err(ConfigError::ConflictAt {
+                setting: "operator".into(),
+                message: format!(
+                    "`{setting}` needs the sessions-manager hosted by the mirrord operator, \
+                     selected with `operator` set to `true`."
+                ),
+            });
+        }
+
+        if tag_filter.as_ref().is_some_and(BTreeMap::is_empty) && jq_filter.is_none() {
+            return Err(ConfigError::ConflictAt {
+                setting: setting.into(),
+                message: "`target.tag_filter` is empty, so it would match every task: name at \
+                          least one tag, or remove it."
+                    .to_owned(),
+            });
+        }
+
+        Ok(())
+    }
+
     /// Verifies that there are no conflicting settings in this config.
     ///
     /// Fills the given [`ConfigContext`] with warnings.
     pub fn verify(&self, context: &mut ConfigContext) -> Result<(), ConfigError> {
+        self.verify_share()?;
+
         if let Some(Target::Label(target)) = &self.target.path {
             target.verify()?;
 
             if self.feature.copy_target.enabled {
                 return Err(ConfigError::Conflict(
                     "The copy target feature is not yet supported with label targets.".to_owned(),
-                ));
-            }
-
-            if self.multi_cluster == Some(true) {
-                return Err(ConfigError::Conflict(
-                    "Label targets are not yet supported in multi-cluster sessions. Set \
-                     `multi_cluster = false` to use the primary cluster only, which needs a \
-                     primary that runs workloads itself (not management-only)."
-                        .to_owned(),
                 ));
             }
 
@@ -1295,13 +1545,36 @@ impl LayerConfig {
 
         self.feature.network.dns.verify(context)?;
         self.feature.network.outgoing.verify(context)?;
-        self.feature.split_queues.verify(context)?;
 
-        if self.feature.kafka_branch && matches!(self.target.path, Some(Target::Serverless(_))) {
-            return Err(ConfigError::Conflict(
-                "`feature.kafka_branch` is not supported with serverless targets.".to_owned(),
-            ));
+        if matches!(self.target.path, Some(Target::Serverless(_))) {
+            if self.feature.kafka_branch {
+                return Err(ConfigError::Conflict(
+                    "`feature.kafka_branch` is not supported with serverless targets.".to_owned(),
+                ));
+            }
+
+            if self.feature.split_queues.is_set() {
+                return Err(ConfigError::Conflict(
+                    "`feature.split_queues` is not supported with serverless targets.".to_owned(),
+                ));
+            }
+
+            if self.feature.db_branches.is_empty().not() {
+                return Err(ConfigError::Conflict(
+                    "`feature.db_branches` is not supported with serverless targets.".to_owned(),
+                ));
+            }
+
+            if self.feature.copy_target.enabled {
+                return Err(ConfigError::Conflict(
+                    "`feature.copy_target` is not supported with serverless targets.".to_owned(),
+                ));
+            }
         }
+
+        self.verify_task_selector()?;
+
+        self.feature.split_queues.verify(context)?;
 
         if self.feature.kafka_branch
             && self
@@ -1410,7 +1683,14 @@ impl LayerConfig {
     ///
     /// This is used to notify the user about settings that don't make sense in the context of
     /// preview environments, since it's already running in the cluster.
-    pub fn verify_for_preview_env(&self, context: &mut ConfigContext) -> Result<(), ConfigError> {
+    ///
+    /// Clears `share`, so a config file written for `mirrord exec --share` also starts a preview:
+    /// a preview gets its link from its `PreviewSession`, and the checks and operator features
+    /// of a shared `mirrord exec` session don't apply to it.
+    pub fn verify_for_preview_env(
+        &mut self,
+        context: &mut ConfigContext,
+    ) -> Result<(), ConfigError> {
         let ignored = |field: &str| {
             format!("`{field}` is ignored in preview environments and will not be used.")
         };
@@ -1456,11 +1736,22 @@ impl LayerConfig {
             context.add_warning(ignored("feature.network.incoming.http_filter.ports"));
         }
 
+        // A branch-only preview (branches the operator provisions, no target) sends no incoming,
+        // so its steal check runs on the config as it is sent, below, and no filter is ever used.
+        // Decided the way `preview start` decides it: a local Redis branch alone makes no preview
+        // without a target. The pod-bound settings themselves are checked in
+        // `verify_for_targetless_preview`, by the commands that start such a preview: a missing
+        // `-t` on `preview stop` or `status` is not a preview without a target.
+        let branch_only =
+            self.target.is_targetless() && self.feature.db_branches.any_provisioned_by_operator();
+
         if matches!(self.feature.network.incoming.mode, IncomingMode::Steal)
             && !self.feature.network.incoming.http_filter.is_filter_set()
+            && !branch_only
         {
             context.add_warning(format!(
-                "using default http header filter: '^baggage: .*mirrord-session={}.*$'.",
+                "using the default HTTP filter: the preview gets the requests whose `baggage` \
+                 header has the entry `mirrord-session={}`.",
                 self.key.as_str(),
             ));
         }
@@ -1495,6 +1786,13 @@ impl LayerConfig {
             context.add_warning(ignored("feature.hostname"));
         }
 
+        // share - unsupported
+
+        if self.share {
+            context.add_warning(ignored("share"));
+            self.share = false;
+        }
+
         // cronjob targets - the preview is a CronJob, not a long-running pod, so nothing can
         // receive stolen traffic, scale, or idle.
 
@@ -1520,6 +1818,10 @@ impl LayerConfig {
             if self.feature.preview.replicas != default.feature.preview.replicas {
                 context.add_warning(ignored("feature.preview.replicas"));
             }
+
+            if self.feature.preview.autoscale_range().is_some() {
+                context.add_warning(ignored("feature.preview.autoscale"));
+            }
         } else if self.feature.preview.cronjob.schedule.is_some() {
             context.add_warning(
                 "`feature.preview.cronjob.schedule` only applies to `cronjob/<name>` targets \
@@ -1544,7 +1846,147 @@ impl LayerConfig {
             ));
         }
 
+        // The general checks refuse steal for a targetless agent, but a branch-only preview
+        // sends no incoming at all (the CLI drops it, and `verify_for_targetless_preview`
+        // reports it as ignored), so check the config as it is sent: with the default incoming.
+        // This keeps `target: "targetless"` and no `target` behaving the same.
+        if branch_only {
+            let mut as_sent = self.clone();
+            as_sent.feature.network.incoming = default.feature.network.incoming;
+            return as_sent.verify(context);
+        }
+
         self.verify(context)
+    }
+
+    /// Checks the settings only a preview pod could use, for a preview that `start` or `up`
+    /// decided runs without a target: it provisions its branch databases and nothing else, so
+    /// nothing can receive traffic, consume queues, mount files, scale, or idle. Idle and an
+    /// infinite TTL are refused, the rest is reported as ignored.
+    ///
+    /// Separate from [`Self::verify_for_preview_env`] because that one also runs for `stop`,
+    /// `status`, `logs` and `diff`, which take no target at all: a config that started a
+    /// targeted preview with `idle` must still stop it when `-t` is left out.
+    pub fn verify_for_targetless_preview(
+        &self,
+        context: &mut ConfigContext,
+    ) -> Result<(), ConfigError> {
+        let default = Self::resolve(&mut ConfigContext::default().strict_env(true))
+            .expect("default config must be valid");
+
+        if self.feature.preview.idle.is_enabled() {
+            return Err(ConfigError::Conflict(
+                "`feature.preview.idle` cannot be used in a preview without a target: it \
+                 only provisions branch databases and has no pods to scale."
+                    .to_owned(),
+            ));
+        }
+
+        // The TTL is the only thing that ends a preview without a target: it has no pod to
+        // watch, nothing idles or pauses it, so with no TTL its branch databases would stay
+        // up until someone deletes the session by hand. The operator refuses it as well.
+        if self.feature.preview.resolved_ttl_secs() >= PreviewTtl::INFINITE_TTL_SECS {
+            return Err(ConfigError::Conflict(
+                "`feature.preview.ttl_secs` (or `ttl_mins`) cannot be infinite in a preview without a \
+                 target: the TTL is what ends it and frees its branch databases, as it runs \
+                 no pod that could be stopped instead. Set a finite TTL, or set a `target`."
+                    .to_owned(),
+            ));
+        }
+
+        let ignored_without_target = |field: &str, because: &str| {
+            format!(
+                "`{field}` is ignored in a preview without a target: it only provisions \
+                 branch databases and runs no pod {because}."
+            )
+        };
+
+        if self.feature.env != default.feature.env {
+            context.add_warning(ignored_without_target(
+                "feature.env",
+                "to set the variables in",
+            ));
+        }
+
+        if self.feature.network.incoming != default.feature.network.incoming {
+            context.add_warning(ignored_without_target(
+                "feature.network.incoming",
+                "to receive traffic",
+            ));
+        }
+
+        if self.feature.split_queues.is_set() {
+            context.add_warning(ignored_without_target(
+                "feature.split_queues",
+                "to route messages to",
+            ));
+        }
+
+        if self.feature.kafka_branch {
+            context.add_warning(ignored_without_target(
+                "feature.kafka_branch",
+                "to point at the branch broker",
+            ));
+        }
+
+        if self.feature.preview.replicas != default.feature.preview.replicas {
+            context.add_warning(ignored_without_target(
+                "feature.preview.replicas",
+                "to scale",
+            ));
+        }
+
+        if self.feature.preview.autoscale_range().is_some() {
+            context.add_warning(ignored_without_target(
+                "feature.preview.autoscale",
+                "to scale",
+            ));
+        }
+
+        if self.feature.preview.labels != default.feature.preview.labels {
+            context.add_warning(ignored_without_target(
+                "feature.preview.labels",
+                "to copy the target's labels to",
+            ));
+        }
+
+        if self.feature.preview.image.is_some() {
+            context.add_warning(ignored_without_target(
+                "feature.preview.image",
+                "to run the image in",
+            ));
+        }
+
+        if !self.feature.preview.config_mounts.is_empty() {
+            context.add_warning(ignored_without_target(
+                "feature.preview.config_mounts",
+                "to mount them in",
+            ));
+        }
+
+        if !self.feature.preview.secret_mounts.is_empty() {
+            context.add_warning(ignored_without_target(
+                "feature.preview.secret_mounts",
+                "to mount them in",
+            ));
+        }
+
+        // The CLI cannot see the branch profile, so this is the earliest word the user gets: the
+        // operator refuses the branch only after `start` has created it, when a targeted sibling
+        // of a `mirrord up` run may already have replaced its preview.
+        for (position, branch) in self.feature.db_branches.iter().enumerate() {
+            if branch.relies_on_profile_source_config_map() {
+                context.add_warning(format!(
+                    "`feature.db_branches[{position}]` reads a `configmap` param without naming \
+                     the ConfigMap, so it falls back to the branch profile's `sourceConfigMap`; in \
+                     a preview without a target the operator refuses the branch if that one is a \
+                     pod volume, once the session is created. Name the ConfigMap in the param \
+                     (`\"configmap\": \"<name>\"`), or set a `target`."
+                ));
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -1740,12 +2182,28 @@ impl LayerFileConfig {
     }
 }
 
+/// Returns the JSON schema of `T` as the text of a schema file, such as `mirrord-schema.json` for
+/// [`LayerFileConfig`] or `mirrord-up-schema.json` for `mirrord-up`'s `UpConfig`.
+///
+/// The keys of every object are sorted, so that the text doesn't depend on whether the build
+/// turns on `serde_json`'s `preserve_order` feature, which keeps the keys in the order that they
+/// were inserted, that is, in the order of the fields. Bazel turns it on, because `rules_rs`
+/// unifies a crate's features across the whole workspace, and the build script of `tree-sitter`
+/// needs it.
+///
+/// The text comes from serializing a [`Schema`](schemars::Schema) rather than a
+/// [`serde_json::Value`], because a `Schema` writes some keywords, such as `$schema`, `title`
+/// and `description`, before the others.
+pub fn schema_file_text<T: JsonSchema>() -> String {
+    let mut schema = schemars::schema_for!(T).to_value();
+    schema.sort_all_objects();
+    let schema = schemars::Schema::try_from(schema).expect("sorting keeps the schema an object");
+    serde_json::to_string_pretty(&schema).expect("a schema always serializes")
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs::{File, OpenOptions},
-        io::{Read, Write},
-    };
+    use std::io::Write;
 
     use k8s_openapi::api::core::v1::{Container, VolumeMount};
     use rstest::*;
@@ -1961,6 +2419,7 @@ mod tests {
         let config = config_type.parse(input);
 
         let expect = LayerFileConfig {
+            share: None,
             feature: Some(FeatureFileConfig {
                 network: Some(ToggleableConfig::Config(NetworkFileConfig {
                     incoming: Some(ToggleableConfig::Config(IncomingFileConfig::Simple(Some(
@@ -1990,6 +2449,7 @@ mod tests {
         let config = config_type.parse(input);
 
         let expect = LayerFileConfig {
+            share: None,
             key: None,
             accept_invalid_certificates: Some(false),
             kubeconfig: None,
@@ -2000,6 +2460,8 @@ mod tests {
                     container: None,
                 })),
                 namespace: Some("default".to_owned()),
+                tag_filter: None,
+                jq_filter: None,
             }),
             skip_processes: None,
             skip_extra_build_tools: None,
@@ -2181,76 +2643,6 @@ mod tests {
         assert!(error.contains("unknown field"));
     }
 
-    /// <!--${internal}-->
-    /// Helper for printing the config schema.
-    ///
-    /// Run it with:
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-config print_schema -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn print_schema() {
-        let schema = schemars::schema_for!(LayerFileConfig);
-        println!("{}", serde_json::to_string_pretty(&schema).unwrap());
-    }
-
-    const SCHEMA_FILE_PATH: &str = "../../mirrord-schema.json";
-
-    /// <!--${internal}-->
-    /// Writes the config schema to a file (uploaded to the schema store).
-    fn write_schema_to_file(schema: &Schema) -> File {
-        println!("Writing schema to file.");
-
-        let content = serde_json::to_string_pretty(schema).expect("Failed generating schema!");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .read(true)
-            .open(SCHEMA_FILE_PATH)
-            .expect("Failed to create schema file!");
-
-        let _ = file
-            .write(content.as_bytes())
-            .expect("Failed writing schema to file!");
-
-        file
-    }
-
-    /// <!--${internal}-->
-    /// Checks if a schema file already exists, otherwise generates the schema and creates the file.
-    ///
-    /// It also checks and updates when the schema file is outdated.
-    ///
-    /// Use this function to generate a mirrord config schema file.
-    ///
-    /// ```sh
-    /// cargo test -p mirrord-config check_schema_file_exists_and_is_valid_or_create_it -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn check_schema_file_exists_and_is_valid_or_create_it() {
-        let fresh_schema = schemars::schema_for!(LayerFileConfig);
-        let fresh_content =
-            serde_json::to_string_pretty(&fresh_schema).expect("Failed generating schema!");
-
-        println!("Checking for an existing schema file!");
-        let mut existing_content = String::with_capacity(fresh_content.len());
-        if File::open(SCHEMA_FILE_PATH)
-            .and_then(|mut file| file.read_to_string(&mut existing_content))
-            .is_ok()
-        {
-            if existing_content != fresh_content {
-                println!("Schema is outdated, preparing updated version!");
-                write_schema_to_file(&fresh_schema);
-            }
-        } else {
-            write_schema_to_file(&fresh_schema);
-        }
-    }
-
     /// Every kind of HTTP filter counts towards the one allowed at a time, or the layer would hit
     /// an unexpected combination when converting the filter.
     #[rstest]
@@ -2268,6 +2660,46 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == "feature.network.incoming.http_filter"),
+            "{error}"
+        );
+    }
+
+    /// Serverless sessions can't split queues, branch databases, or copy the target, so asking for either must fail
+    /// rather than leave the local process on the shared queues and databases. The docs quote
+    /// these messages.
+    #[rstest]
+    #[case::kafka_branch(
+        json!({ "kafka_branch": true }),
+        "`feature.kafka_branch` is not supported with serverless targets."
+    )]
+    #[case::split_queues(
+        json!({ "split_queues": { "queue": { "queue_type": "SQS", "filter": { "metadata": "^a$" } } } }),
+        "`feature.split_queues` is not supported with serverless targets."
+    )]
+    #[case::db_branches(
+        json!({ "db_branches": [{ "type": "pg", "connection": { "url": { "type": "env", "variable": "DB_URL" } } }] }),
+        "`feature.db_branches` is not supported with serverless targets."
+    )]
+    #[case::copy_target(
+        json!({ "copy_target": true }),
+        "`feature.copy_target` is not supported with serverless targets."
+    )]
+    fn verify_rejects_unsupported_serverless_features(
+        #[case] feature: serde_json::Value,
+        #[case] expected: &str,
+    ) {
+        let config: LayerFileConfig = serde_json::from_value(json!({
+            "target": "serverless/service",
+            "feature": feature,
+        }))
+        .unwrap();
+        let mut context = ConfigContext::default().strict_env(true);
+        let error = config
+            .generate_config(&mut context)
+            .and_then(|config| config.verify(&mut context))
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::Conflict(message) if message == expected),
             "{error}"
         );
     }
@@ -2310,23 +2742,55 @@ mod tests {
         );
     }
 
-    #[test]
-    fn schema_file_exists() {
-        let _ = File::open(SCHEMA_FILE_PATH).expect("Schema file doesn't exist!");
+    /// The refused filters name the setting to correct, which `mirrord-cli` maps to its help.
+    #[rstest]
+    #[case::tags_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "tag_filter": { "id": "^1$" } }, "operator": true }),
+        "target.tag_filter"
+    )]
+    #[case::jq_on_a_deployment(
+        json!({ "target": { "path": "deployment/api", "jq_filter": "true" }, "operator": true }),
+        "target.jq_filter"
+    )]
+    #[case::operator_unset(
+        json!({ "target": { "path": "serverless/api", "tag_filter": { "id": "^1$" } } }),
+        "operator"
+    )]
+    #[case::operator_false(
+        json!({ "target": { "path": "serverless/api", "jq_filter": "true" }, "operator": false }),
+        "operator"
+    )]
+    #[case::empty_tags_alone(
+        json!({ "target": { "path": "serverless/api", "tag_filter": {} }, "operator": true }),
+        "target.tag_filter"
+    )]
+    fn verify_task_selector_refuses(#[case] config: serde_json::Value, #[case] expected: &str) {
+        let config: LayerFileConfig = serde_json::from_value(config).unwrap();
+        let error = config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
+            .unwrap()
+            .verify_task_selector()
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::ConflictAt { setting, .. } if setting == expected),
+            "{error}"
+        );
     }
 
-    #[test]
-    fn schema_file_is_up_to_date() {
-        let compare_schema = schemars::schema_for!(LayerFileConfig);
-        let compare_content =
-            serde_json::to_string_pretty(&compare_schema).expect("Failed generating schema!");
-
-        let mut existing_content = String::new();
-        let _ = File::open(SCHEMA_FILE_PATH)
+    #[rstest]
+    #[case::tags(json!({ "path": "serverless/api", "tag_filter": { "id": "^1$" } }))]
+    #[case::empty_tags_with_jq(
+        json!({ "path": "serverless/api", "tag_filter": {}, "jq_filter": ".tags.id == \"1\"" })
+    )]
+    #[case::no_filters_on_a_deployment(json!({ "path": "deployment/api" }))]
+    fn verify_task_selector_accepts(#[case] target: serde_json::Value) {
+        let config: LayerFileConfig =
+            serde_json::from_value(json!({ "target": target, "operator": true })).unwrap();
+        config
+            .generate_config(&mut ConfigContext::default().strict_env(true))
             .unwrap()
-            .read_to_string(&mut existing_content);
-
-        assert_eq!(existing_content.replace("\r\n", "\n"), compare_content);
+            .verify_task_selector()
+            .unwrap();
     }
 
     /// Users copy parts of the config examples in the docs into their own config, so each example
@@ -2371,6 +2835,58 @@ mod tests {
             .empty_target_final(!ide);
         let config = LayerConfig::resolve(&mut context).unwrap();
         config.verify(&mut context).unwrap();
+    }
+
+    /// An IDE can pass a config file that mirrord can't see, and this message is all that its user
+    /// gets to find out which file and why.
+    #[test]
+    fn missing_config_file_error_has_path_and_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.json");
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, &path)
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+        let message = error.to_string();
+
+        // Unix and Windows both use code 2 for a file that doesn't exist.
+        let reason = std::io::Error::from_raw_os_error(2).to_string();
+        assert!(message.contains(path.to_str().unwrap()), "{message}");
+        assert!(message.contains(&reason), "{message}");
+        // `mirrord ui` prints every source after the message, which would repeat the reason.
+        assert!(
+            std::error::Error::source(&error).is_none(),
+            "{:?}",
+            std::error::Error::source(&error)
+        );
+    }
+
+    /// When a JSON, TOML or YAML file doesn't parse, what the parser says is left out of the
+    /// message, which `mirrord exec` and `mirrord verify-config` show, because it can quote values
+    /// from the file. `mirrord ui` prints the chain of sources, so its users still learn what is
+    /// wrong. Template errors aren't covered, because they keep Tera's causes in the message.
+    #[test]
+    fn invalid_config_file_error_has_parser_detail_only_in_sources() {
+        let mut file = NamedTempFile::with_suffix(".json").unwrap();
+        file.write_all(br#"{"agent": {"ttl": "hunter2"}}"#).unwrap();
+        let mut context = ConfigContext::default()
+            .override_env(LayerConfig::FILE_PATH_ENV, file.path())
+            .strict_env(true);
+
+        let error = LayerConfig::resolve(&mut context).unwrap_err();
+
+        let message = error.to_string();
+        assert!(message.contains(file.path().to_str().unwrap()), "{message}");
+        assert!(message.contains("hunter2").not(), "{message}");
+        let sources =
+            std::iter::successors(std::error::Error::source(&error), |error| error.source())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+        assert!(
+            sources.iter().any(|source| source.contains("line 1")),
+            "{sources:?}"
+        );
     }
 
     /// Related to issue #2936: https://github.com/metalbear-co/mirrord/issues/2936.
@@ -2888,15 +3404,6 @@ mod tests {
         "#,
         |error| matches!(error, ConfigError::Conflict(message) if message.contains("copy target"))
     )]
-    #[case(
-        r#"
-        multi_cluster = true
-
-        [target]
-        labels = { app = "api" }
-        "#,
-        |error| matches!(error, ConfigError::Conflict(message) if message.contains("multi-cluster"))
-    )]
     fn rejects_unsupported_label_target_config(
         #[case] input: &str,
         #[case] expected: fn(ConfigError) -> bool,
@@ -2962,6 +3469,25 @@ mod tests {
         );
     }
 
+    /// Whether a primary runs a label target on its workload clusters is the operator's to say,
+    /// so the config takes one with either value of `multi_cluster`.
+    #[rstest]
+    fn label_target_is_accepted_with_multi_cluster(#[values(true, false)] multi_cluster: bool) {
+        let config = ConfigType::Json.parse(&format!(
+            r#"{{
+                "target": {{ "path": {{ "labels": {{ "app": "checkout" }} }} }},
+                "multi_cluster": {multi_cluster}
+            }}"#,
+        ));
+
+        let mut context = ConfigContext::default();
+        config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification")
+            .verify(&mut context)
+            .expect("a label target should be accepted");
+    }
+
     /// A preview can target a label selector: one session takes traffic from every pod the
     /// selector matches, so the preview checks must let the label target through.
     #[test]
@@ -2974,13 +3500,247 @@ mod tests {
         );
 
         let mut context = ConfigContext::default();
-        let resolved = config
+        let mut resolved = config
             .generate_config(&mut context)
             .expect("config generation should succeed before verification");
 
         resolved
             .verify_for_preview_env(&mut context)
             .expect("a label target should be accepted for preview environments");
+    }
+
+    /// A preview without a target only provisions its branch databases, so the pod-bound
+    /// settings are reported as ignored and idle, which needs a pod to scale, is refused.
+    #[test]
+    fn targetless_preview_with_branches_warns_about_pod_settings() {
+        // Written both ways: `target` left out and `target: "targetless"`. Steal would be
+        // refused for a targetless agent, but a branch-only preview never sends incoming, which
+        // the general preview check knows; the pod-bound settings are the start check's.
+        for target in ["", r#""target": "targetless","#] {
+            let config = ConfigType::Json.parse(&format!(
+                r#"{{
+                    {target}
+                    "feature": {{
+                        "preview": {{
+                            "replicas": 2,
+                            "config_mounts": [{{ "from_file": "./app.yaml", "mount_at": "/etc/app.yaml" }}]
+                        }},
+                        "network": {{ "incoming": "steal" }},
+                        "kafka_branch": true,
+                        "db_branches": [{{
+                            "type": "pg",
+                            "connection": {{ "url": {{ "type": "secret", "name": "pg", "key": "url" }} }}
+                        }}]
+                    }}
+                }}"#,
+            ));
+
+            let mut context = ConfigContext::default();
+            let mut resolved = config
+                .generate_config(&mut context)
+                .expect("config generation should succeed before verification");
+            resolved
+                .verify_for_preview_env(&mut context)
+                .expect("branches with self-contained sources need no target");
+            resolved
+                .verify_for_targetless_preview(&mut context)
+                .expect("pod-bound settings are only ignored, not refused");
+
+            let warnings = context.into_warnings();
+            for field in [
+                "feature.preview.replicas",
+                "feature.network.incoming",
+                "feature.kafka_branch",
+                "feature.preview.config_mounts",
+            ] {
+                assert!(
+                    warnings
+                        .iter()
+                        .any(|warning| warning.contains(&format!("`{field}` is ignored"))),
+                    "no warning for {field} with target {target:?}: {warnings:?}"
+                );
+            }
+        }
+
+        let config = ConfigType::Json.parse(
+            r#"{
+                "feature": {
+                    "preview": { "idle": { "sleep_after_secs": 60 } },
+                    "network": { "incoming": "steal" },
+                    "db_branches": [{
+                        "type": "pg",
+                        "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } }
+                    }]
+                }
+            }"#,
+        );
+
+        let mut context = ConfigContext::default();
+        let resolved = config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification");
+        let error = resolved
+            .verify_for_targetless_preview(&mut context)
+            .expect_err("idle has no pod to scale without a target");
+        assert!(
+            matches!(&error, ConfigError::Conflict(message) if message.contains("without a target")),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// A preview without a target sends no `env`, `replicas` or `labels` to the operator, so the
+    /// start check reports each of them as ignored like every other pod-only setting, and a
+    /// `feature.env.override` never goes unmentioned. A `configmap` param without a locator
+    /// passes the target pod check, but the operator refuses it after the session exists when
+    /// the profile's `sourceConfigMap` is a pod volume, so the check warns that it depends on the
+    /// profile.
+    #[test]
+    fn targetless_preview_warns_about_env_labels_and_profile_configmaps() {
+        let config = ConfigType::Json.parse(
+            r#"{
+                "feature": {
+                    "env": { "override": { "DATABASE_URL": "postgres://branch/app" } },
+                    "preview": { "labels": { "include": ["app"] } },
+                    "db_branches": [{
+                        "type": "pg",
+                        "connection": { "params": {
+                            "host": { "key": "host" },
+                            "password": { "secret": "pg", "key": "password" }
+                        } }
+                    }]
+                }
+            }"#,
+        );
+
+        let mut context = ConfigContext::default();
+        let resolved = config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification");
+        resolved
+            .verify_for_targetless_preview(&mut context)
+            .expect("env, labels and a profile ConfigMap are only warned about");
+
+        let warnings = context.into_warnings();
+        for field in ["feature.env", "feature.preview.labels"] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning.contains(&format!("`{field}` is ignored"))),
+                "no warning for {field}: {warnings:?}"
+            );
+        }
+        assert!(
+            warnings.iter().any(|warning| {
+                warning.contains("`feature.db_branches[0]`")
+                    && warning.contains("branch profile's `sourceConfigMap`")
+            }),
+            "no warning for the profile ConfigMap: {warnings:?}"
+        );
+    }
+
+    /// A branch-only preview with `incoming: steal` and no filter sends no incoming at all, so
+    /// the "using the default HTTP filter" warning would contradict the "`feature.network.incoming`
+    /// is ignored" one the start check adds right after it.
+    #[test]
+    fn branch_only_preview_does_not_warn_about_the_default_header_filter() {
+        let config = ConfigType::Json.parse(
+            r#"{
+                "feature": {
+                    "network": { "incoming": "steal" },
+                    "db_branches": [{
+                        "type": "pg",
+                        "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } }
+                    }]
+                }
+            }"#,
+        );
+
+        let mut context = ConfigContext::default();
+        let mut resolved = config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification");
+        resolved
+            .verify_for_preview_env(&mut context)
+            .expect("a branch-only preview never sends incoming, so steal is not refused");
+
+        let warnings = context.into_warnings();
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("using the default HTTP filter")),
+            "a filter nothing uses was warned about: {warnings:?}"
+        );
+    }
+
+    /// A preview without a target has only its TTL to end it: no pod, no idle, no pause. An
+    /// infinite TTL would keep its branch databases up until someone deletes the session by
+    /// hand, so the config check refuses it before anything is created.
+    #[test]
+    fn targetless_preview_with_branches_refuses_an_infinite_ttl() {
+        let config = ConfigType::Json.parse(
+            r#"{
+                "feature": {
+                    "preview": { "ttl_secs": "infinite" },
+                    "db_branches": [{
+                        "type": "pg",
+                        "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } }
+                    }]
+                }
+            }"#,
+        );
+
+        let mut context = ConfigContext::default();
+        let resolved = config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification");
+        let error = resolved
+            .verify_for_targetless_preview(&mut context)
+            .expect_err("an infinite TTL must be refused without a target");
+        assert!(
+            error
+                .to_string()
+                .contains("cannot be infinite in a preview without a target"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// `preview stop`, `status`, `logs` and `diff` load the config through the same preview check
+    /// as `start`, and take no target: `preview stop -f cfg.json` with no `-t` deletes every
+    /// session under the key. A config that started a targeted preview with `idle` and an
+    /// infinite TTL is valid, so the same config with `-t` left out must still load for the stop;
+    /// only the start check, run once a preview is known to have no target, refuses it.
+    #[test]
+    fn stop_without_a_target_does_not_run_the_targetless_start_checks() {
+        let config = ConfigType::Json.parse(
+            r#"{
+                "feature": {
+                    "preview": { "ttl_secs": "infinite", "idle": { "sleep_after_secs": 60 } },
+                    "db_branches": [{
+                        "type": "pg",
+                        "connection": { "url": { "type": "secret", "name": "pg", "key": "url" } }
+                    }]
+                }
+            }"#,
+        );
+
+        let mut context = ConfigContext::default();
+        let mut resolved = config
+            .generate_config(&mut context)
+            .expect("config generation should succeed before verification");
+        resolved
+            .verify_for_preview_env(&mut context)
+            .expect("the config of a running targeted preview must load for its stop");
+        let warnings = context.into_warnings();
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| !warning.contains("without a target")),
+            "the stop flow is not a preview without a target: {warnings:?}"
+        );
+
+        resolved
+            .verify_for_targetless_preview(&mut ConfigContext::default())
+            .expect_err("the start check still refuses idle and an infinite TTL");
     }
 
     /// Serializes the magic.aws tests that mutate the global `HOME` /

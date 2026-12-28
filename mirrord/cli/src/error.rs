@@ -1,7 +1,8 @@
-use std::{ffi::NulError, io, num::ParseIntError, path::PathBuf};
+use std::{borrow::Cow, ffi::NulError, io, num::ParseIntError, path::PathBuf, process::ExitStatus};
 
 use kube::{self, Error, client::AuthError};
 use miette::Diagnostic;
+use mirrord_analytics::AnalyticsError;
 use mirrord_auth::error::{ApiKeyError, CredentialStoreError};
 use mirrord_config::config::ConfigError;
 use mirrord_console::error::ConsoleError;
@@ -13,14 +14,17 @@ use mirrord_kube::{api::kubernetes::KubeEnvironment, error::KubeApiError};
 use mirrord_mcp::McpError;
 use mirrord_operator::{
     client::{
+        access::OperatorAccessError,
         error::{HttpError, OperatorApiError, OperatorOperation},
         preview_sync::PreviewSyncError,
     },
     crd::{
-        NewOperatorFeature,
+        NewOperatorFeature, SessionStartupError,
         preview::{PreviewPodLogs, PreviewSyncConfigError},
     },
-    types::PaidFeatureGate,
+    share::LOCAL_SHARE_REJECTED_REASON,
+    sso::LoginExpired,
+    types::{PaidFeatureGate, RequiredPlan},
 };
 use mirrord_progress::messages::AGENT_OPERATOR_HINT;
 use mirrord_protocol_io::ProtocolError;
@@ -34,7 +38,7 @@ use crate::no_layer::NoLayer;
 use crate::{
     ci::error::CiError,
     container::{CommandDisplay, IntproxySidecarError},
-    data::GlobalConfigError,
+    data::{GlobalConfigError, auth_store::ActiveLoginError},
     dump::DumpSessionError,
     fix::FixKubeconfigError,
     kube::{ConfigSource, RunKubeEnvironment, RunNamespace, take_run_kube_environment},
@@ -260,8 +264,55 @@ pub(crate) enum OperatorSetupError {
     Deleted,
 }
 
+/// Why a session started with `share` can't run. Each message is written for the user, so it is
+/// shown as it is.
+#[derive(Debug, Error, Diagnostic)]
+pub(crate) enum LocalShareError {
+    /// The config has a setting that a shared session can't use.
+    #[error(transparent)]
+    Config(ConfigError),
+
+    #[error(
+        "Share links need a Kubernetes target, and a serverless sessions-manager target can't be shared."
+    )]
+    UnsupportedSessionsManagerTarget,
+
+    #[error("Share links work only with `mirrord exec`, not with `mirrord container`.")]
+    UnsupportedContainer,
+
+    #[error(
+        "`mirrord port-forward` can't create a share link, because no local application listens in it. Use `mirrord exec --share`."
+    )]
+    UnsupportedPortForward,
+
+    /// `mirrord dump`, `mirrord vpn` and `mirrord diagnose` connect to the target with the config
+    /// file, but run no local application whose port the link could share.
+    #[error(
+        "`mirrord {0}` can't create a share link, because it runs no local application. Use `mirrord exec --share`."
+    )]
+    UnsupportedCommand(&'static str),
+
+    #[error(
+        "The internal proxy of the shared session stopped ({0}), so the share link no longer reaches your application."
+    )]
+    ProxyExit(ExitStatus),
+
+    /// The CLI couldn't read the link from the session's `sessions` view, for example because
+    /// the user's roles don't allow `get` on `sessions`. Its text is written for the user.
+    #[error(transparent)]
+    ReadLink(mirrord_operator::client::SessionShareReadError),
+
+    /// The operator, or the target that the client resolved through it, can't serve a shared
+    /// session.
+    #[error("{0}")]
+    Operator(String),
+}
+
 #[derive(Debug, Error, Diagnostic)]
 pub(crate) enum CliError {
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    LocalShare(#[from] LocalShareError),
     /// Do not construct this variant directly, use [`CliError::friendlier_error_or_else`] to allow
     /// for more granular error detection.
     #[error("Failed to create Kubernetes API client: {0}")]
@@ -341,7 +392,20 @@ pub(crate) enum CliError {
 
     #[error("Failed to verify mirrord config: {0}")]
     #[diagnostic(help(r#"Inspect your config file and arguments provided.{GENERAL_HELP}"#))]
-    ConfigError(#[from] mirrord_config::config::ConfigError),
+    ConfigError(mirrord_config::config::ConfigError),
+
+    /// A `target.tag_filter` or `target.jq_filter` that the config's own verification refuses,
+    /// or the `operator` setting that the filters require.
+    /// Kept apart from [`CliError::ConfigError`] because only the user's config is at fault, so
+    /// the refusal is no bug to report, as when the operator refuses a filter
+    /// ([`CliError::TaskSelectorRefused`]). The message is written for the user and shown as it
+    /// is.
+    #[error("Failed to verify mirrord config: {message}")]
+    #[diagnostic(help("Correct `{setting}` in the mirrord config."))]
+    TaskSelectorConfig {
+        setting: Cow<'static, str>,
+        message: String,
+    },
 
     #[cfg(unix)]
     #[error("Failed to set up the local directory for prefetched files: {0}")]
@@ -476,19 +540,30 @@ pub(crate) enum CliError {
 
     #[error(
         "The mirrord operator is a management-only multi-cluster Primary and cannot run a \
-         single-cluster session on itself ({cause})."
+         single-cluster session on itself (`multi_cluster: false` is set)."
     )]
     #[diagnostic(help(
         "A management-only Primary links the workload clusters but runs no workloads, so a session \
          forced onto it has nothing to target. Remove `multi_cluster: false` from your mirrord \
          config, and unset `MIRRORD_MULTI_CLUSTER` (or set it to `true`) since the environment \
-         variable overrides the file, so the session spans the workload clusters; label targets \
-         are not yet supported \
-         in multi-cluster sessions, so name the target instead. If the Primary does run \
-         workloads, ask your cluster administrator to set \
+         variable overrides the file, so the session spans the workload clusters. If the Primary \
+         does run workloads, ask your cluster administrator to set \
          `operator.multiCluster.managementOnly=false` in the operator Helm values.{GENERAL_HELP}"
     ))]
-    ManagementOnlyPrimarySingleClusterSession { cause: &'static str },
+    ManagementOnlyPrimarySingleClusterSession,
+
+    #[error(
+        "The mirrord operator is a management-only multi-cluster Primary, and it cannot run a \
+         session with a label target on the workload clusters."
+    )]
+    #[diagnostic(help(
+        "Name the target instead, or ask your cluster administrator to check the operator on the \
+         Primary: it needs version 3.249.0 or later, and a license that includes label targets in \
+         multi-cluster sessions. If the Primary does run workloads, ask your cluster \
+         administrator to set `operator.multiCluster.managementOnly=false` in the operator Helm \
+         values, and the session runs on the Primary alone.{GENERAL_HELP}"
+    ))]
+    ManagementOnlyPrimaryLabelTarget,
 
     #[error("mirrord operator does not serve the operator-hosted sessions-manager.")]
     #[diagnostic(help(
@@ -513,6 +588,30 @@ pub(crate) enum CliError {
         {GENERAL_HELP}"
     ))]
     SessionsManagerUrl(#[source] mirrord_sessions_manager_client::SessionsManagerClientError),
+
+    #[error("failed to connect to the serverless target's agent through sessions-manager: {0}")]
+    #[diagnostic(help("{GENERAL_HELP}"))]
+    SessionsManagerConnect(mirrord_sessions_manager_client::SessionsManagerClientError),
+
+    /// Kept apart from [`CliError::SessionsManagerConnect`] because the operator refuses only
+    /// what the user configured, so the refusal is no bug to report.
+    #[error("the operator refused the target's task filters: {0}")]
+    #[diagnostic(help(
+        "Correct the filter it names in `target.tag_filter` or `target.jq_filter` in the mirrord \
+        config."
+    ))]
+    TaskSelectorRefused(String),
+
+    /// Kept apart from [`CliError::SessionsManagerConnect`] because the timeout's message alone
+    /// doesn't say what to fix, while the other errors name it themselves.
+    #[error("timed out connecting to the serverless target's agent through sessions-manager")]
+    #[diagnostic(help(
+        "Either sessions-manager didn't answer, or no workload of the target registered with it. \
+        Check that the target's workload runs the mirrord remote bootstrap, and that it reaches \
+        the same sessions-manager as this session. Its logs show whether it registered.\
+        {GENERAL_HELP}"
+    ))]
+    SessionsManagerConnectTimeout,
 
     #[error("mirrord operator {0} failed: {1}")]
     #[diagnostic(help("{GENERAL_HELP}"))]
@@ -554,6 +653,15 @@ pub(crate) enum CliError {
 
     #[error("{0}")]
     #[diagnostic(help(
+        "`migrations` (`feature.db_branches.migrations` in the mirrord config, or \
+         `services.<name>.migrations` in `mirrord-up.yaml`) replaces the migrations of the \
+         workload's SQL `dbBranches` entries on its MirrordSplitConfig. Fix it as the message \
+         above says, or remove it to keep each entry's own migrations."
+    ))]
+    SplitConfigMigrations(String),
+
+    #[error("{0}")]
+    #[diagnostic(help(
         "Request one of the entry's allowed modes in `feature.db_branches.copy.mode`, or drop \
          `copy` to use each entry's own mode. Or ask the MirrordSplitConfig owner to add the mode \
          to the entry's `copy.allowedModes`."
@@ -577,14 +685,21 @@ pub(crate) enum CliError {
     ))]
     OperatorApiForbidden(OperatorOperation, String),
 
-    #[error("{gate}")]
+    /// A license refusal that the CLI finds in the operator's license gates and advertised
+    /// features before it sends the request. Unlike [`Self::PaidFeatureRequiresPlan`], which the
+    /// operator returns without the feature, the CLI knows which feature was refused, so `summary`
+    /// names it next to its config key: several features share a key such as `target.path`.
+    /// `summary` is built in `From<OperatorApiError>` because its wording depends on the required
+    /// plan.
+    #[error("{summary}")]
     #[diagnostic(help(
-        "Ask your cluster administrator to add a license at https://app.metalbear.com/billing?utm_source=licensegate&utm_medium=cli&utm_content={}",
+        "Ask your cluster administrator to upgrade the operator's mirrord plan at https://app.metalbear.com/billing?utm_source=licensegate&utm_medium=cli&utm_content={}",
         gate.feature_config_key
     ))]
     LocalPaidFeatureRequiresPlan {
         feature: NewOperatorFeature,
         gate: PaidFeatureGate,
+        summary: String,
     },
 
     #[error("{gate}")]
@@ -647,11 +762,34 @@ pub(crate) enum CliError {
     #[error("mirrord operator was not found in the cluster.")]
     #[diagnostic(help(
         "Either this command requires the mirrord operator, or `\"operator\": true` is set in your configuration.\n\
+        If the operator is installed, check your Kubernetes RBAC permissions.\n\
+        Ask your cluster administrator to bind the `mirrord-operator-user` ClusterRole to your Kubernetes user if the binding is missing.\n\
         After a successful operator session, mirrord remembers `\"operator\": true` in the global configuration at `~/.mirrord/mirrord.json`. \
         If the operator is no longer installed, run `mirrord config set operator false` to turn it off or set `\"operator\": false` in your configuration file.\n\
         Read more here: https://metalbear.com/mirrord/docs/overview/quick-start/#operator.\n{AGENT_OPERATOR_HINT}{GENERAL_HELP}"
     ))]
     OperatorNotInstalled,
+
+    /// The operator login `mirrord login --url` selected cannot be used for this run: the config
+    /// turns the operator off, or the store could not be read. The message names the command to
+    /// run. An expired login is [`Self::OperatorLoginExpired`].
+    #[error(transparent)]
+    #[diagnostic(help(
+        "`mirrord whoami` shows the operator login in use. Log out of it with `mirrord logout --url <url>` to go back to your kubeconfig."
+    ))]
+    OperatorAccess(OperatorAccessError),
+
+    /// The operator login in use expired. The IDE extensions read the code from the JSON error
+    /// and offer a Log in action for the login `mirrord whoami -o json` names as active, so the
+    /// code stays the same when the message is reworded.
+    #[error(transparent)]
+    #[diagnostic(
+        code(mirrord::login_expired),
+        help(
+            "`mirrord whoami` shows the operator login in use. Log out of it with `mirrord logout --url <url>` to go back to your kubeconfig."
+        )
+    )]
+    OperatorLoginExpired(LoginExpired),
 
     #[error("mirrord returned a target resource of unknown type: {0}")]
     #[diagnostic(help("{GENERAL_BUG}"))]
@@ -700,6 +838,23 @@ pub(crate) enum CliError {
     #[error("Unsupported target configuration: {0}")]
     #[diagnostic(help("{GENERAL_HELP}"))]
     UnsupportedTargetConfig(String),
+
+    /// A `mirrord preview` feature that reads the cluster's own resources ran while logged in to
+    /// an operator through SSO, whose URL serves only the operator's API.
+    #[error(
+        "{feature} can't be used while logged in to {url}, which serves only the operator's API. \
+         Run mirrord logout --url {url} first."
+    )]
+    #[diagnostic(help(
+        "After the logout, mirrord uses your kubeconfig. `mirrord whoami` shows the operator \
+         logins in use."
+    ))]
+    PreviewNeedsKubeconfig {
+        /// What the run asked for, as the user wrote it.
+        feature: &'static str,
+        /// The URL of the operator login in use.
+        url: String,
+    },
 
     #[error("A null byte was found when trying to execute process: {0}")]
     ExecNulError(#[from] NulError),
@@ -760,7 +915,7 @@ pub(crate) enum CliError {
 
     #[error("Failed to setup mirrord startup retry config with `{0}`")]
     #[diagnostic(help(
-        "This may happen when `startup_retry.min_ms > startup_retry.max_ms` or when `startup_retry.max_ms == 0`. If this is not teh case in your config, then this might be a bug!"
+        "This may happen when `startup_retry.min_ms > startup_retry.max_ms` or when `startup_retry.max_ms == 0`. If this is not the case in your config, then this might be a bug!"
     ))]
     InvalidBackoff(String),
 
@@ -869,11 +1024,17 @@ pub(crate) enum CliError {
     ))]
     PreviewTargetRequired,
 
-    #[error("Failed to resolve target for preview environment: {0}")]
+    #[error("No target specified for preview environment")]
     #[diagnostic(help(
-        "Targetless mode is not supported for preview environments. \
-         Please check that the target exists and has running pods.{GENERAL_HELP}"
+        "Specify the target using `-t <target>` or set `target.path` in your mirrord config \
+         file. A preview may run without a target only to have the operator provision branch \
+         databases: set `feature.db_branches` to do that. A local Redis branch runs on your \
+         machine, so it does not count."
     ))]
+    PreviewTargetOrDbBranchesRequired,
+
+    #[error("Failed to resolve target for preview environment: {0}")]
+    #[diagnostic(help("Please check that the target exists and has running pods.{GENERAL_HELP}"))]
     PreviewTargetResolutionFailed(String),
 
     #[error("Failed to create preview session resource: {0}")]
@@ -890,18 +1051,18 @@ pub(crate) enum CliError {
     ))]
     PreviewSecretMountFailed(String),
 
-    #[error("Failed to push the local code into the preview environment")]
+    #[error("Failed to sync the local code into the preview environment")]
     #[diagnostic(help(
-        "The operator relays the push to a sidecar in the preview pod. Check that the operator \
+        "The operator relays the sync to a sidecar in the preview pod. Check that the operator \
         is running and healthy, and see its logs and the logs of the pod's `mirrord-sync` \
         container for details.{GENERAL_HELP}"
     ))]
     PreviewSyncFailed(#[source] Box<dyn std::error::Error + Send + Sync>),
 
-    #[error("Failed to read `{}` to push it into the preview environment", path.display())]
+    #[error("Failed to read `{}` to sync it into the preview environment", path.display())]
     #[diagnostic(help(
         "Check that you can read the files under the `sync` directory. A file that a tool removes \
-        while the CLI reads it fails the read too, and running the command again pushes the \
+        while the CLI reads it fails the read too, and running the command again syncs the \
         files.{GENERAL_HELP}"
     ))]
     PreviewSyncReadFailed {
@@ -912,7 +1073,7 @@ pub(crate) enum CliError {
 
     #[error("Failed to watch `{}` for changes", path.display())]
     #[diagnostic(help(
-        "The CLI watches each directory under `sync` that it pushes. When the cause says that the \
+        "The CLI watches each directory under `sync` that it syncs. When the cause says that the \
         system allows too few watches, raise `fs.inotify.max_user_watches`, or leave large \
         directories out with `ignore` or `.gitignore`.{GENERAL_HELP}"
     ))]
@@ -922,16 +1083,16 @@ pub(crate) enum CliError {
         error: notify::Error,
     },
 
-    #[error("The install command failed in the preview pod")]
+    #[error("The `sync.prepare` command failed in the preview pod")]
     #[diagnostic(help(
-        "The end of its output is above. Fix the install command, or the files that it installs \
-        from, and run `mirrord preview sync` again.{GENERAL_HELP}"
+        "The end of its output is above. Fix `sync.prepare.command`, or the files that it reads, \
+        and run `mirrord preview sync` again.{GENERAL_HELP}"
     ))]
-    PreviewSyncInstallFailed,
+    PreviewSyncPrepareFailed,
 
     #[error("{}", mirrord_operator::sync::UnpairReason::Replaced)]
     #[diagnostic(help(
-        "Only one CLI pushes into a preview environment at a time, and a newer CLI takes over \
+        "Only one CLI syncs into a preview environment at a time, and a newer CLI takes over \
         from an earlier one. This CLI stopped, and left the preview environment as it is.\
         {GENERAL_HELP}"
     ))]
@@ -946,8 +1107,8 @@ pub(crate) enum CliError {
 
     #[error("A preview environment with `sync` can't start idle")]
     #[diagnostic(help(
-        "The preview pod waits for the CLI to push the local code, and an idle preview has no \
-        pod to push into. Remove `feature.preview.idle.start_idle`.{GENERAL_HELP}"
+        "The preview pod waits for the CLI to sync the local code, and an idle preview has no \
+        pod to sync into. Remove `feature.preview.idle.start_idle`.{GENERAL_HELP}"
     ))]
     PreviewSyncStartIdle,
 
@@ -958,18 +1119,27 @@ pub(crate) enum CliError {
     ))]
     PreviewSyncReplicas(i32),
 
+    #[error("A preview environment with `sync` can't autoscale")]
+    #[diagnostic(help(
+        "Only one pod at a time can write the code volume, and an autoscaler would add pods. \
+        Remove `feature.preview.autoscale` (mirrord.json) or the service's `preview.autoscale` \
+        (mirrord-up.yaml).{GENERAL_HELP}"
+    ))]
+    PreviewSyncAutoscale,
+
     #[error("A preview environment with `sync` can't target a CronJob")]
     #[diagnostic(help(
-        "A CronJob creates its pods on a schedule, after the CLI has pushed. Preview the CronJob \
+        "A CronJob creates its pods on a schedule, after the CLI has synced. Preview the CronJob \
         with `mirrord preview up` instead.{GENERAL_HELP}"
     ))]
     PreviewSyncCronJobTarget,
 
-    #[error("A preview environment with `sync` can't run on a multicluster operator")]
+    #[error("A preview environment with `sync` can't run on this multicluster operator")]
     #[diagnostic(help(
-        "A multicluster operator runs the preview's pods in its workload clusters, and only one \
-        pod can hold the pushed code. Preview the service with \
-        `mirrord preview up` instead.{GENERAL_HELP}"
+        "This primary operator doesn't relay the sync to the Default cluster, whose preview pod \
+        runs the code, so the preview isn't created. Upgrade the operator of the primary and of \
+        the Default cluster to the version that advertises multicluster code sync, or preview the \
+        service with `mirrord preview up` instead.{GENERAL_HELP}"
     ))]
     PreviewSyncMultiCluster,
 
@@ -980,35 +1150,18 @@ pub(crate) enum CliError {
     ))]
     PreviewSyncOnWindows,
 
-    #[error("A preview environment with `sync` can't run a `run.command` of `run.type: container`")]
-    #[diagnostic(help(
-        "`run.type: container` runs `run.command` locally with `mirrord container`, but a preview \
-        with `sync` runs its command in the target's container in the preview pod. Set \
-        `sync.run.command` to the command that runs the app in that container.{GENERAL_HELP}"
-    ))]
-    PreviewSyncContainerRun,
-
-    #[error("A preview environment with `sync` doesn't run `run.pre_command`")]
-    #[diagnostic(help(
-        "`run.pre_command` runs on your machine before the local process starts, and a preview \
-        with `sync` starts no local process. Set `sync.run.command`, which the preview runs \
-        instead of `run.command` and without `run.pre_command`, or remove \
-        `run.pre_command`.{GENERAL_HELP}"
-    ))]
-    PreviewSyncPreCommand,
-
     #[error(
-        "The `sync.install.on_change` glob `{}` doesn't lie under the `local` of a `sync.files` \
+        "The `sync.prepare.triggered_by` glob `{}` doesn't lie under the `local` of a `sync.files` \
          entry",
         .0.display()
     )]
     #[diagnostic(help(
-        "The preview pod only has the files that the CLI pushes, so a glob can only match those. \
+        "The preview pod only has the files that the CLI syncs, so a glob can only match those. \
         The globs are resolved against the directory that contains `mirrord-up.yaml`, as \
         `sync.files[].local` is, and each must start with the `local` of an entry spelled out, with \
         wildcards only below it.{GENERAL_HELP}"
     ))]
-    PreviewSyncOnChangeOutsideLocal(PathBuf),
+    PreviewSyncTriggeredByOutsideLocal(PathBuf),
 
     #[error("The settings of the service's preview with `sync` are invalid: {0}")]
     #[diagnostic(help("{GENERAL_HELP}"))]
@@ -1051,13 +1204,27 @@ pub(crate) enum CliError {
     #[diagnostic(help("{GENERAL_BUG}"))]
     PreviewWatchFailed(String),
 
-    #[error("Preview environment creation timed out{}", format_preview_logs(logs))]
+    #[error(
+        "Preview environment creation timed out{}{}",
+        ready_reason
+            .as_deref()
+            .map(|reason| format!(": the preview is not ready: {reason}"))
+            .unwrap_or_default(),
+        format_preview_logs(logs)
+    )]
     #[diagnostic(help(
         "The preview pod did not become ready within the configured timeout. \
-        You can increase the timeout with `feature.preview.creation_timeout_secs` in your config file. \
+        The reason above, when there is one, is what the preview was waiting for. \
+        You can increase the timeout with `--timeout` or with \
+        `feature.preview.creation_timeout_secs` in your config file. If the reason is a \
+        ResourceQuota refusal, start the preview again once other pods in its namespace end or \
+        an admin raises the quota. \
         Check the operator logs for more details.{GENERAL_HELP}"
     ))]
     PreviewTimeout {
+        /// What the operator last said the preview waits for: the message of the session's
+        /// `Ready` condition while it is `False`, such as a ResourceQuota's refusal.
+        ready_reason: Option<String>,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },
@@ -1069,10 +1236,29 @@ pub(crate) enum CliError {
     )]
     #[diagnostic(help(
         "The operator pauses a preview while a `mirrord exec` session targets it, and the preview \
-        pod applies no push until that session ends. Run `mirrord preview sync` again once it has \
+        pod applies no sync until that session ends. Run `mirrord preview sync` again once it has \
         ended."
     ))]
     PreviewSyncPaused {
+        /// Output of the preview's pods as of the moment the CLI gave up.
+        logs: Vec<PreviewPodLogs>,
+    },
+
+    #[error(
+        "Preview environment creation timed out while the operator wasn't ready to take the \
+        sync: {reason}{}",
+        format_preview_logs(logs)
+    )]
+    #[diagnostic(help(
+        "The operator answered that the preview isn't ready for the sync until the CLI gave up. \
+        On a multicluster operator, the primary relays the sync once it has copied the preview \
+        to the Default cluster, and the Default cluster's operator still had no copy. Check the \
+        primary operator's logs for why the copy wasn't created. You can increase the timeout \
+        with `feature.preview.creation_timeout_secs` in your config file.{GENERAL_HELP}"
+    ))]
+    PreviewSyncNotReady {
+        /// The operator's last answer, with its causes.
+        reason: String,
         /// Output of the preview's pods as of the moment the CLI gave up.
         logs: Vec<PreviewPodLogs>,
     },
@@ -1128,9 +1314,9 @@ pub(crate) enum CliError {
 
     #[error("{} not found", .0.display())]
     #[diagnostic(help(
-        "`mirrord preview up`, `mirrord preview sync` and `mirrord preview down` read the \
-         services from a mirrord-up.yaml. Pass another path with `-f <path>`, or create one with `mirrord up \
-         init`."
+        "`mirrord preview up`, `mirrord preview sync`, `mirrord preview down` and `mirrord preview \
+         wake` read the services from a mirrord-up.yaml. Pass another path with `-f <path>`, or \
+         create one with `mirrord up init`."
     ))]
     PreviewUpFileNotFound(PathBuf),
 
@@ -1145,13 +1331,28 @@ pub(crate) enum CliError {
     #[error("no preview environment was started, the checks failed for: {}", .0.join(", "))]
     PreviewUpInvalid(Vec<String>),
 
-    #[error("no key to stop preview environments under")]
+    #[error("no key to find preview environments under")]
     #[diagnostic(help(
         "Without `--key` or `MIRRORD_KEY`, the key is the git branch, but on `main`, `master` or \
          without a branch `mirrord preview up` and `mirrord preview sync` use a random key. Pass \
          the key they printed with `--key <key>`."
     ))]
-    PreviewDownKeyRequired,
+    PreviewFindableKeyRequired,
+
+    #[error("preview environments didn't wake: {}", .0.join(", "))]
+    #[diagnostic(help(
+        "Run `mirrord preview status` to see the state of each preview, and `mirrord preview \
+         logs` to read what its pods printed. A preview that wasn't ready in time may still \
+         boot; run `mirrord preview wake` again with a longer `--timeout` to wait for it."
+    ))]
+    PreviewWakeFailed(Vec<String>),
+
+    #[error(
+        "the operator doesn't report how long a preview waits for its pods by default, so `mirrord \
+         preview wake` can't tell how long to wait"
+    )]
+    #[diagnostic(help("Pass `--timeout <seconds>`.{GENERAL_HELP}"))]
+    PreviewWakeTimeoutUnknown,
 
     #[error("preview environments failed to start for: {}", .0.join(", "))]
     #[diagnostic(help(
@@ -1185,10 +1386,10 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Mcp(#[from] McpError),
 
-    /// Errors produced by the `mirrord login` command.
+    /// Errors produced by the `mirrord login`, `mirrord logout` and `mirrord whoami` commands.
     #[error(transparent)]
     #[diagnostic(transparent)]
-    Login(#[from] LoginError),
+    Login(LoginError),
 
     /// Errors produced by the `mirrord ui` and `mirrord chaos` commands.
     #[error(transparent)]
@@ -1198,6 +1399,10 @@ pub(crate) enum CliError {
     /// Errors produced by the `mirrord session` command.
     #[error("Session command failed with: {0}")]
     Session(String),
+
+    /// Errors produced by the `mirrord replay` command.
+    #[error("Replay command failed with: {0}")]
+    Replay(String),
 
     #[error("Failed to read credentials file: {0}")]
     #[diagnostic(help(
@@ -1222,11 +1427,54 @@ pub(crate) enum CliError {
     #[error(transparent)]
     ProtocolError(#[from] mirrord_protocol_api::client::ClientError),
 
+    /// The handshake with the agent failed while the operator couldn't start the session's
+    /// agents or connect to them. The handshake's failure, usually its timeout, is mostly a
+    /// symptom of the operator's latest start-up error, so the CLI shows that error first. The
+    /// handshake's error follows as the source, because the handshake can also fail for a reason
+    /// of its own, such as an agent that closed the connection with one.
+    #[error(
+        "The operator couldn't start or connect to the agent for {}: {}",
+        .startup_error.target,
+        .startup_error.message
+    )]
+    #[diagnostic(help(
+        "The operator got this error while it started the agent in the cluster, or connected to \
+        it. Causes include an admission policy that denies the agent pod, and an agent image that \
+        can't be pulled. If the error doesn't say how to fix it, ask your cluster \
+        administrator.{GENERAL_HELP}"
+    ))]
+    AgentStartupFailed {
+        startup_error: SessionStartupError,
+        #[source]
+        handshake_error: Box<mirrord_protocol_api::client::ClientError>,
+    },
+
     #[error("agent connection dropped: {0}")]
     AgentConnectionDropped(#[from] crate::connector::ConnectionError),
 }
 
 impl CliError {
+    /// The [`AnalyticsError`] to report when this error failed the connection to the agent.
+    pub(crate) fn connect_analytics_error(&self) -> AnalyticsError {
+        match self {
+            Self::SessionsManagerConnectTimeout => AnalyticsError::SessionsManagerConnectTimeout,
+            // The same refusal, found when the connection is made rather than by the check
+            // before it.
+            Self::SessionsManagerConnect(
+                mirrord_sessions_manager_client::SessionsManagerClientError::ServerlessSessionsManagerNotServed(..),
+            ) => AnalyticsError::ServerlessSessionsManagerNotServed,
+            Self::SessionsManagerConnect(..) | Self::TaskSelectorRefused(..) => {
+                AnalyticsError::SessionsManagerConnect
+            }
+            Self::SessionsManagerUrl(..) => AnalyticsError::SessionsManagerUrl,
+            Self::ServerlessSessionsManagerNotServed => {
+                AnalyticsError::ServerlessSessionsManagerNotServed
+            }
+            Self::SessionsManagerCloudUrl(..) => AnalyticsError::SessionsManagerCloudUrl,
+            _ => AnalyticsError::AgentConnection,
+        }
+    }
+
     /// Here we give more meaning to some errors, instead of just letting them pass as
     /// whatever [`KubeApiError`] we're getting.
     ///
@@ -1266,6 +1514,25 @@ impl From<crate::preview::resources::ResourcesError> for CliError {
     }
 }
 
+/// A share error is written for the user, so it isn't framed as a failed config verification.
+/// Neither is a refused task filter, which needs no bug report.
+impl From<ConfigError> for CliError {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Share(_) => Self::LocalShare(LocalShareError::Config(error)),
+            ConfigError::ConflictAt { setting, message }
+                if TASK_SELECTOR_SETTINGS.contains(&setting.as_ref()) =>
+            {
+                Self::TaskSelectorConfig { setting, message }
+            }
+            error => Self::ConfigError(error),
+        }
+    }
+}
+
+/// The settings that select a serverless task by its tags, and `operator`, which they require.
+const TASK_SELECTOR_SETTINGS: [&str; 3] = ["target.tag_filter", "target.jq_filter", "operator"];
+
 impl From<mirrord_up::UpError> for CliError {
     fn from(error: mirrord_up::UpError) -> Self {
         Self::PreviewUpConfig(Box::new(error))
@@ -1290,6 +1557,14 @@ impl From<OperatorApiError> for CliError {
         };
         if let Some(gate) = status.and_then(PaidFeatureGate::from_status) {
             return Self::PaidFeatureRequiresPlan { gate };
+        }
+        if let Some(status) = status
+            && status.reason == LOCAL_SHARE_REJECTED_REASON
+        {
+            return Self::LocalShare(LocalShareError::Operator(status.message.clone()));
+        }
+        if value.is_sessions_manager_not_served() {
+            return Self::ServerlessSessionsManagerNotServed;
         }
 
         match value {
@@ -1321,15 +1596,31 @@ impl From<OperatorApiError> for CliError {
                 },
             },
             OperatorApiError::LocalFeatureNotLicensed { feature, gate } => {
-                Self::LocalPaidFeatureRequiresPlan { feature, gate }
+                let key = &gate.feature_config_key;
+                // A Team gate means a Free license: the operator gives Team gates only to features
+                // that the Team plan allows. `KeylessCi` is the exception, denied to Enterprise with
+                // a Team gate, but it has no config key, so it never reaches this message.
+                let summary = match gate.required_plan {
+                    RequiredPlan::Team => format!(
+                        "Feature `{feature}` (`{key}`) isn't included in the mirrord Free plan. It \
+                         needs a mirrord Team or Enterprise plan."
+                    ),
+                    required_plan => format!(
+                        "Feature `{feature}` (`{key}`) isn't included in the operator's mirrord \
+                         license. It needs a mirrord {required_plan} plan."
+                    ),
+                };
+                Self::LocalPaidFeatureRequiresPlan {
+                    feature,
+                    gate,
+                    summary,
+                }
             }
             OperatorApiError::FeatureNotLicensed { gate } => Self::PaidFeatureRequiresPlan { gate },
-            OperatorApiError::ServerlessSessionsManagerNotServed => {
-                Self::ServerlessSessionsManagerNotServed
-            }
             OperatorApiError::CreateKubeClient(e) => {
                 Self::friendlier_error_or_else(e, Self::CreateKubeApiFailed)
             }
+            OperatorApiError::Access(error) => error.into(),
             OperatorApiError::ConnectRequestBuildError(e) => Self::ConnectRequestBuildError(e),
             OperatorApiError::InvalidBaggageHeader(error) => Self::InvalidBaggageHeader(error),
             OperatorApiError::KubeError {
@@ -1388,6 +1679,7 @@ impl From<OperatorApiError> for CliError {
                 Self::OperatorTargetResolution(KubeApiError::MalformedResource(msg))
             }
             OperatorApiError::UnsupportedTargetConfig(msg) => Self::UnsupportedTargetConfig(msg),
+            OperatorApiError::LocalShare(msg) => Self::LocalShare(LocalShareError::Operator(msg)),
             OperatorApiError::CredentialSecretCreation(msg) => {
                 Self::OperatorBranchCreationFailed(OperatorOperation::DbBranching, msg)
             }
@@ -1400,6 +1692,12 @@ impl From<OperatorApiError> for CliError {
             }
             error @ OperatorApiError::SplitConfigDbBranchEntry { .. } => {
                 Self::SplitConfigDbBranches(error.to_string())
+            }
+            error @ (OperatorApiError::SplitConfigMigrationsEntry { .. }
+            | OperatorApiError::SplitConfigMigrationsNeedEntryId { .. }
+            | OperatorApiError::SplitConfigMigrationsInvalid { .. }
+            | OperatorApiError::SplitConfigMigrationsEntryWithoutName { .. }) => {
+                Self::SplitConfigMigrations(error.to_string())
             }
             OperatorApiError::BranchCopyModeMismatch {
                 branch_id,
@@ -1460,6 +1758,31 @@ impl std::fmt::Display for RunKubeEnvironment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { inputs, resolved } = self;
 
+        let config = match &inputs.config_source {
+            ConfigSource::None => "(none)",
+            ConfigSource::File(path) => path.as_str(),
+            ConfigSource::MirrordUp => "(from mirrord up)",
+        };
+
+        // Under an operator login there is no context or cluster to show: the run went to the
+        // operator's URL, and the namespace is whatever the config named.
+        if let Some(host) = &inputs.operator_login {
+            let login = format!("{host} (SSO login)");
+            let namespace = match &inputs.namespace {
+                RunNamespace::All => "(all)",
+                RunNamespace::Named(namespace) => namespace.as_str(),
+                RunNamespace::KubeDefault => "(operator default)",
+            };
+            return write_rows(
+                f,
+                &[
+                    ("operator", login.as_str()),
+                    ("namespace", namespace),
+                    ("config", config),
+                ],
+            );
+        }
+
         let (context, cluster, server) = match resolved {
             Some(environment) => {
                 let cluster = match (&environment.cluster, &environment.context) {
@@ -1502,53 +1825,32 @@ impl std::fmt::Display for RunKubeEnvironment {
         if let Some(kubeconfig) = &inputs.kubeconfig {
             rows.push(("kubeconfig", kubeconfig));
         }
-
-        let config = match &inputs.config_source {
-            ConfigSource::None => "(none)",
-            ConfigSource::File(path) => path.as_str(),
-            ConfigSource::MirrordUp => "(from mirrord up)",
-        };
         rows.push(("config", config));
 
-        let width = rows
-            .iter()
-            .map(|(label, _)| label.len() + 1)
-            .max()
-            .unwrap_or_default();
-        let lines = rows
-            .iter()
-            .map(|(label, value)| format!(" {:<width$}  {value}", format!("{label}:")))
-            .collect::<Vec<_>>();
-        f.write_str(&lines.join("\n"))
+        write_rows(f, &rows)
     }
+}
+
+/// Writes labeled rows with the values aligned under each other.
+fn write_rows(f: &mut std::fmt::Formatter<'_>, rows: &[(&str, &str)]) -> std::fmt::Result {
+    let width = rows
+        .iter()
+        .map(|(label, _)| label.len() + 1)
+        .max()
+        .unwrap_or_default();
+    let lines = rows
+        .iter()
+        .map(|(label, value)| format!(" {:<width$}  {value}", format!("{label}:")))
+        .collect::<Vec<_>>();
+    f.write_str(&lines.join("\n"))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        net::{Ipv4Addr, SocketAddr},
-        sync::Arc,
-    };
-
-    use http_body_util::Full;
-    use hyper::{
-        Request, Response,
-        body::{Bytes, Incoming},
-        service::service_fn,
-    };
-    use hyper_util::{
-        rt::{TokioExecutor, TokioIo},
-        server::conn::auto::Builder,
-    };
     use k8s_openapi::api::core::v1::Pod;
     use kube::{Api, api::ListParams};
-    use rustls::{
-        ServerConfig,
-        crypto::aws_lc_rs::default_provider,
-        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
-    };
-    use tokio::{net::TcpListener, sync::Notify};
-    use tokio_rustls::TlsAcceptor;
+
+    use crate::tls_test_server::self_signed_https_server;
 
     /// With this test we're trying to `assert` that our [`kube`] crate is (somewhat)
     /// version-synced with [`rustls`]. To give a friendlier error message on kube requests
@@ -1574,20 +1876,10 @@ mod tests {
     async fn kube_service_error_dependency_is_in_sync() {
         use kube::{Client, Config};
 
-        let provider = default_provider();
-        provider.install_default().unwrap();
+        // Any request is supposed to fail on the certificate, so the answer does not matter.
+        let address = self_signed_https_server(|_| String::new()).await;
 
-        let notify = Arc::new(Notify::new());
-        let wait_notify = notify.clone();
-
-        tokio::spawn(async move {
-            run_hyper_tls_server(notify).await;
-        });
-
-        // Wait until the server is listening before we start connecting.
-        wait_notify.notified().await;
-
-        let kube_config = Config::new("https://127.0.0.1:9669".parse().unwrap());
+        let kube_config = Config::new(format!("https://{address}").parse().unwrap());
         let client = Client::try_from(kube_config).unwrap();
 
         // Manage pods
@@ -1601,60 +1893,6 @@ mod tests {
                 .is_err_and(|fail| { format!("{fail:?}").contains("InvalidCertificate") }),
             "We were expecting an error with `InvalidCertificate`, but got {list:?}!"
         );
-    }
-
-    /// Creates an [`hyper`] server with a broken certificate and a _catch-all_ route on
-    /// `localhost:9669`.
-    ///
-    /// The certificate is generated here with [`rcgen::generate_simple_self_signed`].
-    async fn run_hyper_tls_server(notify: Arc<Notify>) {
-        use rcgen::generate_simple_self_signed;
-
-        let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 9669);
-
-        let incoming = TcpListener::bind(&addr).await.unwrap();
-
-        // Generate a certificate that should not work with kube.
-        let cert_key = generate_simple_self_signed(vec!["mieszko.i".to_owned()]).unwrap();
-        let cert_pem = cert_key.cert.pem().into_bytes();
-        let cert = CertificateDer::from_pem_slice(&cert_pem).unwrap();
-
-        let key_pem = cert_key.signing_key.serialize_pem().into_bytes();
-        let key = PrivateKeyDer::from_pem_slice(&key_pem).unwrap();
-
-        // Build TLS configuration.
-        let mut server_config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert], key)
-            .unwrap();
-
-        server_config.alpn_protocols =
-            vec![b"h2".to_vec(), b"http/1.1".to_vec(), b"http/1.0".to_vec()];
-        let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
-
-        /// Catch-all handler, we don't care about the response, any request is supposed
-        /// to fail due to `InvalidCertificate`.
-        async fn handle_any_route(
-            _: Request<Incoming>,
-        ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-            Ok(Response::new(Full::default()))
-        }
-
-        let service = service_fn(handle_any_route);
-
-        // We're ready for the client side to start.
-        notify.notify_waiters();
-        let (tcp_stream, _remote_addr) = incoming.accept().await.unwrap();
-
-        let tls_acceptor = tls_acceptor.clone();
-        tokio::spawn(async move {
-            let tls_stream = tls_acceptor.accept(tcp_stream).await.unwrap();
-
-            Builder::new(TokioExecutor::new())
-                .serve_connection(TokioIo::new(tls_stream), service)
-                .await
-                .unwrap();
-        });
     }
 }
 
@@ -1766,6 +2004,30 @@ mod kube_environment_tests {
         );
     }
 
+    /// A run under an operator login never read a kubeconfig, so the block names the operator it
+    /// went to instead of a context and cluster it does not have.
+    #[test]
+    fn login_environment_names_the_operator_and_no_kubeconfig() {
+        let block = RunKubeEnvironment {
+            inputs: RunKubeInputs {
+                operator_login: Some("mirrord.corp.example.com".to_owned()),
+                ..inputs()
+            },
+            resolved: None,
+        }
+        .to_string();
+
+        assert_eq!(
+            block,
+            [
+                " operator:   mirrord.corp.example.com (SSO login)",
+                " namespace:  payments",
+                " config:     ./.mirrord/mirrord.json",
+            ]
+            .join("\n")
+        );
+    }
+
     #[test]
     fn namespace_defaults_to_kube_context_namespace() {
         let block = render(RunKubeInputs::default(), staging());
@@ -1848,5 +2110,99 @@ mod kube_environment_tests {
             ]
             .join("\n")
         );
+    }
+}
+
+impl From<ActiveLoginError> for CliError {
+    /// An expired login is the same refusal the operator client gives, so one message covers both
+    /// the config check and the client; a store that cannot be read is a login store error.
+    fn from(error: ActiveLoginError) -> Self {
+        match error {
+            ActiveLoginError::Expired(expired) => Self::OperatorLoginExpired(expired),
+            ActiveLoginError::Store(error) => Self::Login(LoginError::Store(error)),
+        }
+    }
+}
+
+impl From<OperatorAccessError> for CliError {
+    /// An expired login gets its own variant, which carries the code the IDE extensions match on.
+    fn from(error: OperatorAccessError) -> Self {
+        match error {
+            OperatorAccessError::Expired(expired) => Self::OperatorLoginExpired(expired),
+            other => Self::OperatorAccess(other),
+        }
+    }
+}
+
+impl From<LoginError> for CliError {
+    /// An operator whose license lacks SSO is reported like every other paid feature, with the
+    /// plan to ask for; the rest of the login errors speak for themselves.
+    fn from(error: LoginError) -> Self {
+        match error {
+            LoginError::NotLicensed(gate) => Self::PaidFeatureRequiresPlan { gate },
+            error => Self::Login(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod login_expired_tests {
+    use miette::JSONReportHandler;
+    use mirrord_operator::{client::access::OperatorAccessError, sso::LoginExpired};
+
+    use super::*;
+
+    fn expired() -> LoginExpired {
+        LoginExpired {
+            host: "mirrord.corp.example.com".to_owned(),
+            url: "https://mirrord.corp.example.com".to_owned(),
+        }
+    }
+
+    /// The error as the IDE extensions read it: the JSON miette prints on stderr for `ls`, `ext`
+    /// and `container-ext`.
+    fn ide_json(error: &CliError) -> serde_json::Value {
+        let mut rendered = String::new();
+        JSONReportHandler::new()
+            .render_report(&mut rendered, error)
+            .unwrap();
+        serde_json::from_str(&rendered).unwrap()
+    }
+
+    /// The IDE extensions offer a Log in action when the JSON error carries this code, whichever
+    /// way the expiry reached the CLI: the config check reading the store, or the operator client.
+    /// The message stays the sentence the developer reads.
+    #[test]
+    fn expired_login_reports_its_code_to_the_ides() {
+        for error in [
+            CliError::from(ActiveLoginError::Expired(expired())),
+            CliError::from(OperatorAccessError::Expired(expired())),
+            CliError::from(OperatorApiError::Access(OperatorAccessError::Expired(
+                expired(),
+            ))),
+        ] {
+            let json = ide_json(&error);
+            assert_eq!(
+                json.get("code").and_then(serde_json::Value::as_str),
+                Some("mirrord::login_expired")
+            );
+            assert_eq!(
+                json.get("message").and_then(serde_json::Value::as_str),
+                Some(
+                    "Your login to mirrord.corp.example.com expired. Run mirrord login --url \
+                     https://mirrord.corp.example.com."
+                )
+            );
+        }
+    }
+
+    /// Only an expiry gets the code: a Log in action does not fix `operator: false`.
+    #[test]
+    fn other_login_refusals_carry_no_code() {
+        let json = ide_json(&CliError::from(OperatorAccessError::OperatorDisabled {
+            host: "mirrord.corp.example.com".to_owned(),
+            url: "https://mirrord.corp.example.com".to_owned(),
+        }));
+        assert!(json.get("code").is_none(), "{json}");
     }
 }
