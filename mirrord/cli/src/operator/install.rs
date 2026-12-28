@@ -37,6 +37,11 @@ pub(super) use uninstall::operator_uninstall;
 
 const USER_AGENT: &str = concat!("mirrord-cli/", env!("CARGO_PKG_VERSION"));
 
+/// How long a connection of [`http_client`] may take to open, through a proxy and with the TLS
+/// handshake. Shorter than [`HTTP_READ_TIMEOUT`], which also runs while the connection opens. The
+/// addresses of a host share this time, so when one does not answer, the next one is still tried.
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long a request of [`http_client`] may take until its response starts, and then how long the
 /// response may pause. A long download that keeps moving does not reach it.
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -270,6 +275,7 @@ impl Connection {
 fn http_client() -> Result<reqwest::Client, OperatorInstallError> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
         .read_timeout(HTTP_READ_TIMEOUT)
         // Opens a new connection for each request. Otherwise, a download that is tried again could
         // go out on the HTTP/2 connection that stalled.
