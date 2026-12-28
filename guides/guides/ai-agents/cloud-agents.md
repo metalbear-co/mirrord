@@ -63,6 +63,8 @@ You need Operator version `3.206.0` or later. For [DB branching](https://metalbe
            verbs: ["get", "list"]
    ```
 
+   Set `kubernetes_labels` to a label that your cluster has in Teleport. To see the labels, run `tsh kube ls`.
+
    Keep `namespace: "*"` in the first rule, because some Operator resources are cluster-wide. Add a rule for each other type of workload that the agents target, for example `rollouts` in the `argoproj.io` API group. For DB branching, add a rule like the first one for the `dbs.mirrord.metalbear.co` API group, and for [mirrord profiles](https://metalbear.com/mirrord/docs/sharing-the-cluster/profiles), for `profiles.mirrord.metalbear.co`.
 
 2. In the cluster, give the group from the Teleport role the `mirrord-operator-ci` ClusterRole, and read access to the same workloads:
@@ -112,7 +114,11 @@ You need Operator version `3.206.0` or later. For [DB branching](https://metalbe
    With a static key, Teleport can refuse agents that start within a few seconds of each other, with the error `please try again`. In that case, replace the `tbot start` line with a Bash loop that tries again after a random pause:
 
    ```sh
-   for i in {1..10}; do tbot start -c /etc/tbot.yaml && break; sleep $((RANDOM % 10 + 1)); done
+   for i in {1..10}; do
+     tbot start -c /etc/tbot.yaml && break
+     [ "$i" = 10 ] && exit 1
+     sleep $((RANDOM % 10 + 1))
+   done
    ```
 
 If mirrord or `kubectl` prints a `forbidden` error that contains `Ask your Teleport admin`, the Teleport role does not allow the resource that the error names.
