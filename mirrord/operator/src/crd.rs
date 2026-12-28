@@ -1323,6 +1323,14 @@ pub enum NewOperatorFeature {
     /// that cluster and the Default one advertise it.
     MultiClusterKafkaBranchRelay,
 
+    /// Runs a preview itself, as its home cluster and not as one of its replicas, while the branch
+    /// databases are on another cluster of a multi-cluster setup: the preview's pod reaches them
+    /// through a sidecar and the primary, with the connection env that the primary resolved. The
+    /// primary reads this on the home cluster's operator, and refuses the preview without it: an
+    /// operator that is too old would look for the branches on its own cluster. Replicas have
+    /// their branches on another cluster without this.
+    MultiClusterPreviewBranches,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1411,7 +1419,8 @@ impl NewOperatorFeature {
             | Self::MultiClusterQueueSplitRole
             | Self::MultiClusterKafkaBranching
             | Self::MultiClusterLabelTarget
-            | Self::MultiClusterKafkaBranchRelay => Some("multi_cluster"),
+            | Self::MultiClusterKafkaBranchRelay
+            | Self::MultiClusterPreviewBranches => Some("multi_cluster"),
             Self::ProxyApi
             | Self::SessionManagement
             | Self::LayerReconnect
@@ -1535,6 +1544,9 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::MultiClusterKafkaBranchRelay => {
                 "one Kafka branch shared between clusters"
             }
+            NewOperatorFeature::MultiClusterPreviewBranches => {
+                "previews that use a branch database of another cluster"
+            }
             NewOperatorFeature::DbBranchConfigMapSource => {
                 "DB branching ConfigMap connection sources"
             }
@@ -1632,7 +1644,8 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewCodeSyncMultiCluster
             | NewOperatorFeature::PreviewCodeSyncReplicas
             | NewOperatorFeature::PreviewWake
-            | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
+            | NewOperatorFeature::PreviewSessionRoutes
+            | NewOperatorFeature::MultiClusterPreviewBranches => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
             | NewOperatorFeature::SqsQueueSplittingWithJqFilter => &["operator.sqsSplitting"],
