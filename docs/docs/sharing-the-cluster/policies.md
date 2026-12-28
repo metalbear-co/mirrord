@@ -354,9 +354,9 @@ From operator `3.251.0`, a `databaseName` rule also checks a second name for som
 
 - `cockroachdb`: the part after the first dot. `orders` also blocks `<cluster>.orders`, and a self-hosted database named `eu.orders`.
 - `clickhouse`: the branch's `name`, as well as the source database in its `connection`.
-- `pg`: a name longer than 63 bytes, as the server shortens it.
+- `pg`: the first 63 bytes of a longer name, which is the name the server opens.
 
-Operators from `3.222.0` and lower than `3.251.0` did not record the second name, so sessions can still use their branches when only that name matches a rule. [Destroy](db-branching/management.md#destroy-branches) any branch that a rule should block.
+Branches created by operator versions from `3.222.0` and lower than `3.251.0` do not record the second name, or the database behind a source name written as an option or a connection string. Sessions can still use such a branch after the upgrade, and `mirrord db-branches status` does not show its source name. If a `databaseName` rule covers `cockroachdb`, `clickhouse`, `pg`, `mysql`, `mariadb`, or `spanner`, [destroy](db-branching/management.md#destroy-branches) every branch of those engines that these versions created.
 
 `dynamodb`, `redis`, and `generic` branches have no source name and can only be matched by `type`. Redis branches with `location: local` run on the user's machine, so policies do not apply to them. A PostgreSQL branch is blocked when any of its databases, including `additional_databases`, matches.
 
