@@ -1294,11 +1294,12 @@ pub enum NewOperatorFeature {
     /// that cluster and the Default one advertise it.
     MultiClusterKafkaBranchRelay,
 
-    /// Runs a preview whose branch databases are on another cluster of a multi-cluster setup: the
-    /// preview's pod reaches them through a sidecar and the primary, with the connection env that
-    /// the primary resolved. A primary refuses such a preview when the operator of the cluster
-    /// that would run it doesn't advertise this, since that one looks for the branches on its own
-    /// cluster.
+    /// Runs a preview itself, as its home cluster and not as one of its replicas, while the branch
+    /// databases are on another cluster of a multi-cluster setup: the preview's pod reaches them
+    /// through a sidecar and the primary, with the connection env that the primary resolved. The
+    /// primary reads this on the home cluster's operator, and refuses the preview without it: an
+    /// operator that is too old would look for the branches on its own cluster. Replicas have
+    /// their branches on another cluster without this.
     MultiClusterPreviewBranches,
 
     /// This variant is what a client sees when the operator includes a feature the client is not
@@ -1613,7 +1614,8 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewCodeSyncMultiCluster
             | NewOperatorFeature::PreviewCodeSyncReplicas
             | NewOperatorFeature::PreviewWake
-            | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
+            | NewOperatorFeature::PreviewSessionRoutes
+            | NewOperatorFeature::MultiClusterPreviewBranches => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
             | NewOperatorFeature::SqsQueueSplittingWithJqFilter => &["operator.sqsSplitting"],
@@ -1675,7 +1677,6 @@ impl NewOperatorFeature {
             | NewOperatorFeature::MultiClusterKafkaBranching
             | NewOperatorFeature::MultiClusterLabelTarget
             | NewOperatorFeature::MultiClusterKafkaBranchRelay
-            | NewOperatorFeature::MultiClusterPreviewBranches
             | NewOperatorFeature::MultiClusterManagementOnly
             | NewOperatorFeature::UnifiedBranchDbCrd
             | NewOperatorFeature::ConnectParamsInHeader
