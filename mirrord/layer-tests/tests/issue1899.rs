@@ -9,6 +9,9 @@ use mirrord_layer_tests::*;
 /// Verify that issue [#1899](https://github.com/metalbear-co/mirrord/issues/1899) is fixed.
 ///
 /// Test the `opendir` hook by calling it and asserting that `*DIR` is not `null`.
+///
+/// Then the app calls `dirfd` on it, which frida cannot hook on every system, and `fstat` on the
+/// result. The `fstat` must reach the agent with the remote descriptor of the opened directory.
 #[rstest]
 #[tokio::test]
 async fn test_issue1899(#[values(Application::RustIssue1899)] application: Application) {
@@ -43,6 +46,8 @@ async fn test_issue1899(#[values(Application::RustIssue1899)] application: Appli
             OpenDirResponse { fd: 2 },
         ))))
         .await;
+
+    intproxy.expect_xstat(None, Some(fd)).await;
 
     test_process.wait_assert_success().await;
     test_process
