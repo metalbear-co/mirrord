@@ -67,6 +67,7 @@
 * [Local UI](using-mirrord/local-ui.md)
 * [Subscribing to Events](using-mirrord/subscribe.md)
 * [Replaying Requests](using-mirrord/replay.md)
+* [Sharing a Local Session via a Link](using-mirrord/share-links.md)
 * [Logging in with SSO](using-mirrord/sso-login.md)
 
 ## Sharing the Cluster

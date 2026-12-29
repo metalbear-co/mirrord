@@ -71,7 +71,7 @@ All message processing records contain the following fields:
 | `service_name` | Name of the intercepted target workload |
 | `session_key` | Correlation key of the mirrord session that handled the event |
 | `event_type` | Kind of event: `http`, `queue`, or `message_bus` |
-| `mode` | Routing mode: `steal` or `mirror` |
+| `mode` | Routing mode: `steal`, `mirror`, or `share` for a request sent through a [share link](../using-mirrord/share-links.md) (operator `3.250.0` or newer) |
 | `event_timestamp` | Time at which the Operator produced the event |
 
 #### HTTP
