@@ -19,6 +19,8 @@ python3 .github/scripts/check_plan_tags.py
 
 CI runs it as the `docs-plan-tags` check of the mirrord repository's `bazel run //:lint`. There is no local build. Instead, a pull request into `main` from a branch of the mirrord repository gets a `GitBook (./docs) - metalbear.com/mirrord/docs/` status whose Details link opens a preview of the site. Only people with a GitBook account can view the preview. A pull request from a fork gets no preview: GitBook serves previews from the docs site's domain, so a fork's preview would put content that anyone can write under `metalbear.com`, and the spaces' Git Sync settings keep fork previews off for that reason.
 
+The trial site in `metalbook/` has a public preview too, which needs no GitBook account. Name a branch that changes `docs/` or `guides/` `docs-preview/<name>`, for example `docs-preview/int-1234-kafka-filters`: Cloudflare Pages builds only branches with that prefix, and links the preview on the pull request. The branch must contain `metalbook/`, so merge `main` into an older branch first.
+
 ## Publishing
 
 GitBook imports each commit on `main` that changes this directory, and reports the result as two commit statuses, `GitBook (./docs)` and `GitBook (./docs) - metalbear.com/mirrord/docs/`. The Guides space syncs the root `guides/` directory the same way, with the project directory `guides` and the statuses `GitBook (./guides)` and `GitBook (./guides) - metalbear.com/mirrord/docs/guides/`. No CI job waits for these statuses, so a failed import shows only as a failed GitBook status on the merge commit.
