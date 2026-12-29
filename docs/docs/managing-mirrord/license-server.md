@@ -171,6 +171,21 @@ kubectl create secret generic mirrord-operator-license \
 
 The Operator pod will wait until the secret exists and start automatically once it's created, no restart needed. If you create the secret before installing instead, make sure the `mirrord` namespace already exists and is Helm-managed, otherwise `helm install` will fail to adopt it.
 
+## Replacing the License
+
+When you renew your license or change its number of seats, you get a new license file. The license server reads the file only when it starts, so restart it after you replace the file:
+
+1. Put the new file in `license.file.data`, or in the secret that you use instead, and run `helm upgrade` if you changed `values.yaml`.
+2. Restart the license server:
+
+   ```bash
+   kubectl rollout restart deployment/mirrord-license-server -n mirrord
+   ```
+
+Keep the license key. The operators get the new license within an hour, without a restart.
+
+With mirrord-operator-license-server Helm chart version **3.253.0** or later, a new license for the same subscription keeps the history on the dashboard and the seats in use. Operators that still have the old license keep reporting usage. Upgrade the license server before you replace the license, because earlier versions drop those reports.
+
 ## Getting a Utilisation Report from the License Server
 
 {% hint style="info" %}
