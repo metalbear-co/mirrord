@@ -106,7 +106,7 @@ mirrord preview status
 
 Add `--failed` to list the environments that failed instead of the active ones.
 
-On operator `3.251.1` or later, an environment keeps running while one of its [database branches](../sharing-the-cluster/db-branching.md) is unavailable, and the status shows it as `degraded`, with the name of the `BranchDatabase` and the reason. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the Primary needs that version. Scripts can read the same from the `BranchesReady` condition of the environment's `PreviewSession`, which is `False` while a branch is unavailable:
+On operator `3.252.0` or later, an environment keeps running while one of its [database branches](../sharing-the-cluster/db-branching.md) is unavailable, and the status shows it as `degraded`, with the name of the `BranchDatabase` and the reason. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the Primary needs that version. Scripts can read the same from the `BranchesReady` condition of the environment's `PreviewSession`, which is `False` while a branch is unavailable:
 
 ```bash
 kubectl get previewsessions.preview.mirrord.metalbear.co <session> -n <namespace> \
