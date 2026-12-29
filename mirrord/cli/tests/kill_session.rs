@@ -1,5 +1,6 @@
-//! `mirrord kill` on a session that a leftover child process keeps open, and on ids that only the
-//! operator knows or that nothing knows.
+//! `mirrord kill` on a session that a leftover child process keeps open, on one that the operator
+//! refuses to delete, on one with an id that the user set, and on ids that only the operator knows
+//! or that nothing knows.
 //!
 //! The internal proxy and `mirrord kill` are the real binary. The test stands in for the layers,
 //! the agent and the operator.
@@ -47,6 +48,9 @@ use tokio::{
 const SESSION_ID: &str = "CD3B7898E3122F0D";
 /// The same id in the only form the operator deletes a session by.
 const SESSION_ID_DECIMAL: &str = "14788546399441137421";
+/// The id of a session that the operator refuses to delete, as mirrord shows it and in decimal.
+const REFUSED_ID: &str = "F";
+const REFUSED_ID_DECIMAL: &str = "15";
 const SESSION_KEY: &str = "leftover-child";
 const API_GROUP: &str = "/apis/operator.metalbear.co/v1";
 
@@ -55,7 +59,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Deletes = Arc<Mutex<Vec<String>>>;
 
-/// An operator with one session, which records the sessions it is asked to delete.
+/// An operator that records the sessions it is asked to delete. It deletes one and refuses one.
 async fn operator_request(
     State(deletes): State<Deletes>,
     method: Method,
@@ -83,33 +87,33 @@ async fn operator_request(
         ),
         (Method::DELETE, path) => {
             let name = path.strip_prefix("/sessions/").unwrap().to_owned();
-            let known = name == SESSION_ID_DECIMAL;
-            deletes.lock().unwrap().push(name);
-            if known {
-                (
+            let answer = match name.as_str() {
+                SESSION_ID_DECIMAL => (
                     StatusCode::OK,
                     Json(json!({
                         "apiVersion": "v1", "kind": "Status", "status": "Success", "code": 200
                     })),
-                )
-            } else {
-                not_found()
-            }
+                ),
+                REFUSED_ID_DECIMAL => failure(StatusCode::FORBIDDEN, "Forbidden"),
+                _ => failure(StatusCode::NOT_FOUND, "NotFound"),
+            };
+            deletes.lock().unwrap().push(name);
+            answer
         }
-        _ => not_found(),
+        _ => failure(StatusCode::NOT_FOUND, "NotFound"),
     }
 }
 
-fn not_found() -> (StatusCode, Json<Value>) {
+fn failure(status: StatusCode, reason: &str) -> (StatusCode, Json<Value>) {
     (
-        StatusCode::NOT_FOUND,
+        status,
         Json(json!({
             "apiVersion": "v1",
             "kind": "Status",
             "status": "Failure",
-            "reason": "NotFound",
-            "message": "not found",
-            "code": 404
+            "reason": reason,
+            "message": reason,
+            "code": status.as_u16()
         })),
     )
 }
@@ -220,7 +224,7 @@ impl Fixture {
         tokio::spawn(async move { axum::serve(operator, router).await.unwrap() });
 
         let kubeconfig = directory.path().join("kubeconfig.json");
-        std::fs::write(
+        tokio::fs::write(
             &kubeconfig,
             serde_json::to_vec(&json!({
                 "apiVersion": "v1",
@@ -238,8 +242,9 @@ impl Fixture {
             }))
             .unwrap(),
         )
+        .await
         .unwrap();
-        std::fs::write(
+        tokio::fs::write(
             directory.path().join("mirrord.json"),
             serde_json::to_vec(&json!({
                 "key": SESSION_KEY,
@@ -254,12 +259,13 @@ impl Fixture {
             }))
             .unwrap(),
         )
+        .await
         .unwrap();
 
         Self { directory, deletes }
     }
 
-    async fn start_session(&self) -> Session {
+    async fn start_session(&self, id: &str) -> Session {
         let agent_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let connect_info = AgentConnectInfo::ExternalProxy {
             proxy_addr: agent_listener.local_addr().unwrap(),
@@ -280,7 +286,7 @@ impl Fixture {
                 "MIRRORD_AGENT_CONNECT_INFO",
                 serde_json::to_string(&connect_info).unwrap(),
             )
-            .env("MIRRORD_SESSION_ID", SESSION_ID)
+            .env("MIRRORD_SESSION_ID", id)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -322,10 +328,16 @@ fn assert_killed(output: &Output, id: &str) {
 /// A child process that outlives the process mirrord started keeps its session, since it can be a
 /// server that is still in use. `mirrord kill` then ends the child, the internal proxy and its
 /// connection to the cluster, and deletes the session from the operator.
+#[rstest]
+#[case::by_key(&["--key", SESSION_KEY], SESSION_ID)]
+#[case::by_id(&["mc-cd3b7898e3122f0d"], "mc-cd3b7898e3122f0d")]
 #[tokio::test]
-async fn kill_ends_a_session_that_a_leftover_child_keeps_open() {
+async fn kill_ends_a_session_that_a_leftover_child_keeps_open(
+    #[case] selector: &[&str],
+    #[case] killed_id: &str,
+) {
     let fixture = Fixture::start().await;
-    let mut session = fixture.start_session().await;
+    let mut session = fixture.start_session(SESSION_ID).await;
     let started = LayerProcess::start(session.address).await;
     let mut child = LayerProcess::start(session.address).await;
 
@@ -335,8 +347,8 @@ async fn kill_ends_a_session_that_a_leftover_child_keeps_open() {
     assert!(session.intproxy.try_wait().unwrap().is_none());
     assert!(!session.agent.is_finished());
 
-    let output = fixture.kill(&["--key", SESSION_KEY]).await;
-    assert_killed(&output, SESSION_ID);
+    let output = fixture.kill(selector).await;
+    assert_killed(&output, killed_id);
 
     timeout(Duration::from_secs(10), async {
         child.process.wait().await.unwrap();
@@ -347,6 +359,46 @@ async fn kill_ends_a_session_that_a_leftover_child_keeps_open() {
     .await
     .expect("the session outlived `mirrord kill`");
     assert_eq!(*fixture.deletes.lock().unwrap(), [SESSION_ID_DECIMAL]);
+}
+
+/// When the operator refuses to delete the session, the local half still ends it and the user reads
+/// that the operator did not.
+#[tokio::test]
+async fn kill_warns_when_the_operator_refuses() {
+    let fixture = Fixture::start().await;
+    let mut session = fixture.start_session(REFUSED_ID).await;
+    let _layer = LayerProcess::start(session.address).await;
+
+    let output = fixture.kill(&[REFUSED_ID]).await;
+
+    assert_killed(&output, REFUSED_ID);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("the operator did not confirm"), "{stderr}");
+    assert!(stderr.contains("Forbidden"), "{stderr}");
+    timeout(Duration::from_secs(10), session.intproxy.wait())
+        .await
+        .expect("the session outlived `mirrord kill`")
+        .unwrap();
+    assert_eq!(*fixture.deletes.lock().unwrap(), [REFUSED_ID_DECIMAL]);
+}
+
+/// A session that runs without the operator can have any id, because the user can set it. One that
+/// reads as the hex id of an operator session ends without that session being deleted.
+#[tokio::test]
+async fn kill_of_a_custom_id_leaves_the_operator_session_with_that_number() {
+    let fixture = Fixture::start().await;
+    let id = SESSION_ID.to_lowercase();
+    let mut session = fixture.start_session(&id).await;
+    let _layer = LayerProcess::start(session.address).await;
+
+    let output = fixture.kill(&[&id]).await;
+
+    assert_killed(&output, &id);
+    timeout(Duration::from_secs(10), session.intproxy.wait())
+        .await
+        .expect("the session outlived `mirrord kill`")
+        .unwrap();
+    assert!(fixture.deletes.lock().unwrap().is_empty());
 }
 
 /// The operator's half works without a session on this machine, in every form of the id that

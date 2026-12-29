@@ -168,12 +168,17 @@ async fn delete_command(
     common: &SessionCommonArgs,
     args: SessionDeleteArgs,
 ) -> Result<(), CliError> {
-    let sessions = load_sessions().await?;
+    let mut sessions = load_sessions().await?;
 
     if let Some(id) = args.id {
-        let local_session = sessions
-            .into_iter()
-            .find(|session| session.info.session_id.eq_ignore_ascii_case(&id));
+        let position = |id: &str| {
+            sessions
+                .iter()
+                .position(|session| session.info.session_id == id)
+        };
+        let local_session = position(&id)
+            .or_else(|| position(&format!("{:X}", hex_id(&id).ok()?)))
+            .map(|index| sessions.swap_remove(index));
 
         kill_local_then_remote(common, local_session, &id).await?;
         println!("Killed session {id}.");
@@ -424,6 +429,15 @@ async fn kill_local_then_remote(
     local_session: Option<SessionConnection>,
     session_id: &str,
 ) -> Result<(), CliError> {
+    // The operator can delete only a session with a hex id. A session on this machine is one of the
+    // operator's only when it has the id in the form mirrord gives those: any other id is a UUID,
+    // or was set by the user in `MIRRORD_SESSION_ID` and can look like another session's hex id.
+    let operator_id = hex_id(session_id).ok().filter(|id| {
+        local_session
+            .as_ref()
+            .is_none_or(|session| session.info.session_id == format!("{id:X}"))
+    });
+
     let local_killed = if let Some(session) = local_session {
         session.client.kill().await.map_err(|error| {
             CliError::Session(format!(
@@ -436,14 +450,23 @@ async fn kill_local_then_remote(
         false
     };
 
-    match try_kill_remote_session(common, session_id).await {
+    let remote_result = match operator_id {
+        Some(id) => try_kill_remote_session(common, id).await,
+        None => Ok(RemoteKillResult::NotFound),
+    };
+
+    match remote_result {
         Ok(RemoteKillResult::Killed) => Ok(()),
         Ok(RemoteKillResult::NotFound | RemoteKillResult::Unavailable) if local_killed => Ok(()),
         Ok(RemoteKillResult::NotFound | RemoteKillResult::Unavailable) => Err(CliError::Session(
             format!("no local or remote session found with id `{session_id}`"),
         )),
         Err(error) if local_killed => {
-            tracing::debug!(?error, %session_id, "Failed to kill remote session after killing local session");
+            eprintln!(
+                "Warning: session {session_id} is stopped on this machine, but the operator did \
+                 not confirm that it ended: {error}. The operator ends an unused session by \
+                 itself."
+            );
             Ok(())
         }
         Err(error) => Err(error),
@@ -452,14 +475,8 @@ async fn kill_local_then_remote(
 
 async fn try_kill_remote_session(
     common: &SessionCommonArgs,
-    session_id: &str,
+    id: u64,
 ) -> Result<RemoteKillResult, CliError> {
-    // The operator can delete only a session with a hex id. Others have a UUID, or the id that the
-    // user set in `MIRRORD_SESSION_ID`.
-    let Ok(id) = hex_id(session_id) else {
-        return Ok(RemoteKillResult::NotFound);
-    };
-
     let operator_api = match operator_api_with_client_certificate(common).await? {
         Some(api) => api,
         None => return Ok(RemoteKillResult::Unavailable),
@@ -484,7 +501,7 @@ async fn try_kill_remote_session(
             Ok(RemoteKillResult::NotFound)
         }
         Err(error) => Err(CliError::Session(format!(
-            "failed to kill remote session `{session_id}`: {error}"
+            "failed to kill remote session `{id:X}`: {error}"
         ))),
     }
 }
