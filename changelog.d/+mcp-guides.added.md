@@ -1,1 +1,0 @@
-`mirrord mcp` also serves the [guides](https://metalbear.com/mirrord/docs/guides), such as those for AI agents, sandboxes, CI, queues and programming languages, through `search_docs`, `read_doc` and `mirrord://guides/<path>` resources.

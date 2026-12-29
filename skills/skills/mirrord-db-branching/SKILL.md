@@ -364,7 +364,7 @@ Requires operator and Helm chart **3.214.0+** and CLI **3.267.0+**; an operator 
 
 | Mode | What's cloned | Notes |
 |------|---------------|-------|
-| `"empty"` (default) | Nothing — empty DB | For apps that run migrations / init schema on startup |
+| `"empty"` (default) | Nothing — empty DB, unless you list tables (see "Filtered clone") | For apps that run migrations / init schema on startup |
 | `"schema"` | Table structures only, no data | Not available for MongoDB, Redis, DynamoDB |
 | `"all"` | Schema **and** all data | **Small DBs only** — large copies are slow and storage-heavy |
 
@@ -393,7 +393,7 @@ The declared user can also log into the branch with its real password hash in ei
 
 ### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL, ClickHouse, Spanner)
 
-Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`.
+Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables (MySQL, MariaDB, ClickHouse, and PostgreSQL from operator **3.250.0**; an earlier one, and CockroachDB, MSSQL, and Spanner, create an empty database). On PostgreSQL in this mode, a key that matches no table (a view included) fails the branch, views and foreign keys to unlisted tables are not copied, and a table that a listed table's row-level security policy reads must be listed too. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`. A PostgreSQL partitioned table listed without a filter brings the rows of its partitions from operator **3.250.0**; on an earlier one, add `"filter": "true"`.
 
 ```json mirrord=feature.db_branches[]
 {
@@ -433,7 +433,7 @@ Redis supports `empty` / `all` (remote only; local always starts empty). Narrow 
 
 Customize `mysqldump` / `mariadb-dump` / `pg_dump`. Available in all copy modes. **MSSQL, MongoDB, ClickHouse do not support `dump_args`** (they use their own internal dump mechanism or don't accept custom arguments).
 - MySQL / MariaDB: default passes no args (the tool uses its own `--opt` defaults). Listed args are passed to the tool as-is and can leave out what the copy mode copies, such as stored routines with `--skip-routines`; `[]` removes the tool's built-in defaults.
-- PostgreSQL: setting `dump_args` **replaces** defaults entirely (defaults are `--no-owner --no-acl`); include them if you want to keep them; `[]` removes all.
+- PostgreSQL: setting `dump_args` **replaces** defaults entirely (defaults are `--no-owner --no-acl`); include them if you want to keep them; `[]` removes all. In mode `empty`, they apply only with `tables`, from operator **3.250.0**. Leave out `--section`, which fails the copy from operator **3.248.0**, and `--table` next to `tables`: the branch can fail, or get rows you didn't list.
 
 ```json mirrord=feature.db_branches[]
 { "copy": { "mode": "schema", "dump_args": ["--no-owner", "--no-acl", "--exclude-table=audit_logs"] } }

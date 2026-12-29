@@ -6,7 +6,7 @@ use std::{
 
 use http::StatusCode;
 use kube::{Resource, api::ListParams};
-use mirrord_config::LayerConfig;
+use mirrord_config::{LayerConfig, target::Target};
 use mirrord_kube::{
     api::kubernetes::{KubeEnvironment, resolve_kube_environment},
     error::KubeApiError,
@@ -185,11 +185,18 @@ pub(crate) struct RunKubeEnvironment {
 ///
 /// Only the first resolved config of the run is recorded, so a command that resolves its config
 /// again does not replace it.
+///
+/// A serverless target's session goes to a sessions-manager and never reads a kubeconfig, so a
+/// Kubernetes environment under its errors would only point the user at the wrong place.
 pub(crate) fn record_run_kube_environment(
     config_source: ConfigSource,
     config: &LayerConfig,
     login: Option<&OperatorLogin>,
 ) {
+    if matches!(config.target.path, Some(Target::Serverless(_))) {
+        return;
+    }
+
     let mut recorded = lock_run_kube_inputs();
     if recorded.is_some() {
         return;
