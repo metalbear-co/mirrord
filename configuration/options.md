@@ -1,7 +1,7 @@
 ---
 title: Configuration Options
 date: 2023-05-17T12:59:39.000Z
-lastmod: 2026-12-28T00:00:00.000Z
+lastmod: 2026-12-29T00:00:00.000Z
 draft: false
 images: []
 menu:
@@ -1071,8 +1071,10 @@ the workload are ignored with a warning.
 
 A requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's
 own database: the rest of its `copy` block and its additional databases stay as the entry
-defines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and
-ignores it for generic entries, which have no copy modes.
+defines them. From operator 3.250.0, a mode of `empty` also leaves out the `tables` or
+`collections` of an entry whose own mode is another one. The operator refuses a mode missing
+from the entry's `copy.allowedModes`, and ignores it for generic entries, which have no copy
+modes.
 
 Requested `migrations` replace the `migrations` of the entries they name, and only of those.
 A key that names no requested entry, or one whose engine runs no migrations, fails the session
@@ -1381,6 +1383,9 @@ Users can choose from the following copy mode to bootstrap their CockroachDB bra
   target, mirrord operator extracts the database name and create an empty DB. Otherwise, mirrord
   operator looks for the `name` field from the branch DB config object. This option is useful
   for users that run DB migrations themselves before starting the application.
+
+  With `tables`, copies only the listed tables, with the rows their filters match. Requires
+  operator 3.250.0 or later: an earlier one ignores `tables` and creates an empty database.
 
 - Schema
 
@@ -1803,6 +1808,9 @@ Users can choose from the following copy mode to bootstrap their MSSQL branch da
   operator looks for the `name` field from the branch DB config object. This option is useful
   for users that run DB migrations themselves before starting the application.
 
+  With `tables`, copies only the listed tables, with the rows their filters match. Requires
+  operator 3.250.0 or later: an earlier one ignores `tables` and creates an empty database.
+
 - Schema
 
   Creates an empty database and copies schema of all tables.
@@ -1975,6 +1983,9 @@ overriding if you want to preserve the default behavior. An empty list means no 
   target, mirrord operator extracts the database name and create an empty DB. Otherwise, mirrord
   operator looks for the `name` field from the branch DB config object. This option is useful
   for users that run DB migrations themselves before starting the application.
+
+  With `tables`, copies only the listed tables, with the rows their filters match. Requires
+  operator 3.250.0 or later: an earlier one ignores `tables` and creates an empty database.
 
 - Schema
 
@@ -2392,8 +2403,9 @@ When configuring a branch for Google Cloud Spanner, set `type` to `spanner`.
 The branch runs the Cloud Spanner emulator. mirrord redirects the app to it by injecting
 `SPANNER_EMULATOR_HOST`, so the app's own `project`/`instance`/`database` values keep working
 and now resolve against the emulator. The branch init sidecar recreates the matching instance
-and database in the emulator and, for `schema`/`all`, copies from the real Spanner using the
-target pod's Google service account (Workload Identity / Application Default Credentials).
+and database in the emulator and, for `schema`/`all` and for `empty` with `tables`, copies from
+the real Spanner using the target pod's Google service account (Workload Identity / Application
+Default Credentials).
 
 Spanner's source identifiers live flat under `connection.params`: `project`, `instance`, and
 `database_id` each name the env var (on the target pod) that holds the value. They are read
@@ -2424,6 +2436,9 @@ Users can choose from the following copy mode to bootstrap their Spanner branch 
   Creates an empty database. The instance and database matching the app's configuration are
   created in the emulator, but no schema or data is copied. Useful when the app runs its own
   migrations.
+
+  With `tables`, copies only the listed tables, with the rows their filters match. Requires
+  operator 3.250.0 or later: an earlier one ignores `tables` and creates an empty database.
 
 - Schema
 
