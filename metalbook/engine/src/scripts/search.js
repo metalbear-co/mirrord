@@ -129,7 +129,7 @@ async function search() {
   try {
     found = await (await pagefind()).search(words, section ? { filters: { Section: section } } : {});
   } catch {
-    list.replaceChildren(make('p', { className: 'mb-find-none', textContent: 'Search works on the built site. Run "npm run build", then "npm run preview".' }));
+    list.replaceChildren(make('p', { className: 'mb-find-none', textContent: 'Search works on the built site. Run "pnpm run build", then "pnpm run preview".' }));
     return;
   }
   if (mine !== turn) return;

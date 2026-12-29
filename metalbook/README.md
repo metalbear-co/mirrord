@@ -8,19 +8,19 @@ Cloudflare Pages builds a preview for each pull request that changes this folder
 
 ## Run it
 
-It needs Node.js at the version in `.node-version`. Run `npm ci` once in this folder, then:
+It needs Node.js at the version in `.node-version`. Run `pnpm install` once in this folder, then:
 
 | Command | What it does |
 | --- | --- |
-| `npm run build` | Builds the whole site into `dist/`, a few seconds |
-| `npm run preview` | Shows the built site on http://localhost:4401/mirrord/docs |
-| `npm run dev` | Shows edits to the pages as you save them, on http://localhost:4400/mirrord/docs. Search needs a build |
-| `npm run sync` | Fetches the newest pages, changelogs and release tags |
-| `npm run check` | Compares the build with the live docs (addresses, titles, headings, links), and checks what search engines read |
-| `npm run numbers` | Finds version numbers that were guessed before a release and are wrong, and writes a patch that corrects them |
-| `npm run versions` | Writes a patch that deletes version notes older than 12 months from the docs. `-- --older-than 6` picks another age |
+| `pnpm run build` | Builds the whole site into `dist/`, a few seconds |
+| `pnpm run preview` | Shows the built site on http://localhost:4401/mirrord/docs |
+| `pnpm run dev` | Shows edits to the pages as you save them, on http://localhost:4400/mirrord/docs. Search needs a build |
+| `pnpm run sync` | Fetches the newest pages, changelogs and release tags |
+| `pnpm run check` | Compares the build with the live docs (addresses, titles, headings, links), and checks what search engines read |
+| `pnpm run numbers` | Finds version numbers that were guessed before a release and are wrong, and writes a patch that corrects them |
+| `pnpm run versions` | Writes a patch that deletes version notes older than 12 months from the docs. `--older-than 6` picks another age |
 
-The first run also does `npm run sync`. The version numbers of operator tickets need a checkout of the operator repository next to this one, and stay "Not released yet" without it.
+The first run also does `pnpm run sync`. The version numbers of operator tickets need a checkout of the operator repository next to this one, and stay "Not released yet" without it.
 
 ## Change something
 
@@ -55,7 +55,7 @@ Write them as today. The build takes them out of the sentence when it is safe:
 
 A small colored tag stands where the number was. A number alone is the operator, and every other product has its name in front (`tag` in `metalbook.yaml`). When a reader points at a tag or taps it, a card shows the full version, its release date and a link to what changed, and the sentence it is about lights up. A tag goes away for a reader who picked a version that already has it. A paragraph that only says what a feature needs becomes one line, such as "Needs Operator 3.222.0, mirrord CLI 3.275.0 or later". When it is about two settings, each gets a line of its own. A Helm value that has to be set stays in the line. A number in the middle of a sentence is taken out as well: "does it from operator 3.247.0" reads "does it", and the tag says `3.247+`. What only older versions do is hidden, until a reader picks such a version. A number stays in its sentence in a list of what you need, in advice about upgrading, and where the sentence would be wrong without it. The rules are in `engine/lib/quiet.mjs` and `engine/lib/quiet-rest.mjs`. After six months (`versions: forget`) the tag goes too, and only the list at the top of the page keeps the version.
 
-Numbers stay in "Prerequisites", in tables, and in sentences that would mean something else without them. Once in a while, `npm run versions` cleans the files themselves. It writes one patch per docs branch and lists the notes only a person can change.
+Numbers stay in "Prerequisites", in tables, and in sentences that would mean something else without them. Once in a while, `pnpm run versions` cleans the files themselves. It writes one patch per docs branch and lists the notes only a person can change.
 
 When a reader picks a version, sentences and sections that need a newer one fold behind a "needs Operator 3.241.0" button. This happens in the browser, so the page itself always holds the full text.
 
@@ -85,13 +85,13 @@ Until the release, the page says "the next operator release" with a "Not release
 ### Check the numbers that are already there
 
 ```bash
-npm run sync
-npm run numbers
+pnpm run sync
+pnpm run numbers
 ```
 
 It looks at each number that was written around its release, reads the ticket from the commit that added it, and compares the number with the release that has the ticket's code. It writes the corrections to `version-numbers-<branch>.patch`, and replaces notes that are released by their number. Nothing in the docs is changed until you apply the patch. A commit without a ticket cannot be checked.
 
-GitBook would show the braces as they are. Until the move, use notes only on a branch that waits for the release. Before it merges, `npm run numbers` on that branch writes a patch with the real numbers.
+GitBook would show the braces as they are. Until the move, use notes only on a branch that waits for the release. Before it merges, `pnpm run numbers` on that branch writes a patch with the real numbers.
 
 ## Add a diagram
 
@@ -100,7 +100,7 @@ Copy a file in `sites/mirrord/stages/`. `replaces` names the picture it takes ov
 Look at it without the site. This draws every step into one picture and lists what does not fit:
 
 ```bash
-npm run stage -- kafka-two-developers
+pnpm run stage kafka-two-developers
 ```
 
 Add `--dark` to see it in the dark theme. A diagram needs nothing extra for that: every color has a light and a dark value in `PALETTE`, at the top of `engine/lib/stage.mjs`.
@@ -141,7 +141,7 @@ Each cell of `sites/mirrord/support/*.support.yaml` says yes, no, partly or unkn
 body: { is: yes, at: "#setting-a-filter", note: from operator 3.201.0, proof: "Use `jq_filter` to match on the message body" }
 ```
 
-When somebody rewrites that sentence in the docs, the build names the cell, so the table cannot go stale unseen. `npm run support` runs only this check. The format is described at the top of `engine/lib/support.mjs`.
+When somebody rewrites that sentence in the docs, the build names the cell, so the table cannot go stale unseen. `pnpm run support` runs only this check. The format is described at the top of `engine/lib/support.mjs`.
 
 ## Another book
 

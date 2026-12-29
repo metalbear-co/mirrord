@@ -1,5 +1,3 @@
-# The repository ignores these lock files, but this folder is installed with npm.
-!package-lock.json
 node_modules/
 .sources/
 .cache/

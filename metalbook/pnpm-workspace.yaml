@@ -1,0 +1,8 @@
+# Makes this folder a pnpm project of its own, apart from the workspace at the top of the repository.
+packages:
+  - .
+
+overrides:
+  css-select: 7.0.0
+  css-what: 8.1.0
+  domutils: 4.1.2

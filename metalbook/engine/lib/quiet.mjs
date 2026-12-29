@@ -158,7 +158,7 @@ export function quietDraw({ notes, forget, today, label, short = label }) {
   };
 }
 
-// For the files: the words go away for good. Used by "npm run versions".
+// For the files: the words go away for good. Used by "pnpm run versions".
 export function deleteDraw({ notes, forget, today, count }) {
   const old = (indexes) => indexes.every((index) => months(notes[index].date, today) >= forget);
   const drop = (indexes, words, rest = '') => (old(indexes) ? (count(), rest) : words + rest);
