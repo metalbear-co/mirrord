@@ -59,6 +59,14 @@ Copying large datasets can significantly increase branch creation time and stora
 A branch is a single ClickHouse server, so copied tables get the plain counterpart of a replicated engine, with the engine's own arguments kept: `ReplicatedReplacingMergeTree` becomes `ReplacingMergeTree`, as does `SharedReplacingMergeTree`, one of the `Shared*` engines ClickHouse Cloud gives every MergeTree table. Branching a ClickHouse Cloud database requires mirrord operator `3.235.0` or later. Migrations your application runs against a branch must name the plain engines too.
 {% endhint %}
 
+{% hint style="info" %}
+From operator `3.252.0`, tables that take messages or files (Kafka, RabbitMQ, NATS, S3Queue, AzureQueue, and FileLog) are not connected to anything on the branch. So a branch never takes messages meant for the source. Such a table has no rows to copy in any mode, and neither does a dictionary.
+
+To test the materialized views that read such a table, insert rows into it on the branch. An insert can also set a column that the engine adds, such as `_topic`, with the setting `insert_allow_materialized_columns = 1`.
+
+With an earlier operator, a branch with `"mode": "schema"` reads Kafka topics as one of the source's own readers and takes part of its messages. After the upgrade, delete such a branch to stop it.
+{% endhint %}
+
 ### Filtered Data Clone
 
 Developers can customize what gets copied per table. This allows copying only specific rows or subsets of data using SQL query filters.
