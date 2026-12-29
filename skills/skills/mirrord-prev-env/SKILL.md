@@ -359,6 +359,8 @@ By default, reaching a preview requires injecting the `baggage: mirrord-session=
    kubectl create secret tls share-ingress-tls --cert=wildcard.crt --key=wildcard.key -n mirrord
    ```
 
+5. With operator and share-ingress chart **3.250.0+**, share-ingress forwards link requests to port `4981` of the operator. The port doesn't authenticate its callers, so restrict access to share-ingress only (for example with a NetworkPolicy). If the two charts run in different namespaces, set `shareIngress.operatorUrl` in the share-ingress chart to `https://mirrord-operator.<operator namespace>.svc:4981` and `operator.shareIngress.serviceUrl` in the operator chart to `http://mirrord-share-ingress.<share-ingress namespace>.svc`.
+
 ### Stable share hosts
 
 By default the slug carries a random suffix, so the link only exists once `mirrord preview start` prints it. A cluster admin can set `operator.shareIngress.stableSlugs: true` when the link needs to exist before that — for example a PR bot that posts the preview URL built from the service name and PR number before the preview even starts:
