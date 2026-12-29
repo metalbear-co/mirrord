@@ -189,7 +189,7 @@ With mirrord-operator-license-server Helm chart version **3.253.0** or later, th
 * The seats in use stay in use until the next billing date. A new license with a new start date begins a new billing month on that date.
 * Operators that still have the old license keep reporting usage.
 
-Upgrade the license server to that version before you replace the license, and wait until the operators have reported to it. Otherwise the new license starts with no seats in use.
+Upgrade the license server to that version before you replace the license, and wait until the operators have reported to it. Otherwise the seat count can start again.
 
 ## Getting a Utilisation Report from the License Server
 
