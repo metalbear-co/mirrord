@@ -258,6 +258,8 @@ jobs:
             exit 0
           fi
           echo "::error::The operator check failed: $RUN_URL." \
+            "If that run says that the mirrord commit is outdated, merge main into this PR and push, because a" \
+            "re-run checks the same commit again." \
             "If the operator doesn't compile with this PR merged into main, push an operator branch" \
             "named like this PR's branch that fixes it, and re-run the failed jobs." \
             "If the fix is in an operator PR whose branch has another name, such as that of a PR this one is" \

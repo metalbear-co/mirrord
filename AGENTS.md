@@ -179,6 +179,8 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
     failed jobs. Merge the pull request first, then that branch, with its mirrord pin moved to the merge commit.
   - If the operator branch has another name, or your pull request is stacked on the one that needs it, link the operator
     pull request with a line such as `Operator PR: metalbear-co/operator#123` in your pull request's description.
+  - A re-run checks the same merge commit as the first run, so it can lack mirrord changes that the operator already
+    uses. The operator's run says so when it fails. Merge `main` into your pull request and push instead.
   - Until that branch merges, the check fails on other pull requests too. If yours didn't cause the failure, don't push
     an operator branch: add the `skip-operator-check` label and re-run the failed jobs, because adding a label doesn't
     start CI.
