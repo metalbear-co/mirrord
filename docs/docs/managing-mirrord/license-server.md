@@ -184,7 +184,12 @@ When you renew your license or change its number of seats, you get a new license
 
 Keep the license key. The operators get the new license within an hour, without a restart.
 
-With mirrord-operator-license-server Helm chart version **3.253.0** or later, a new license for the same subscription keeps the history on the dashboard and the seats in use. Operators that still have the old license keep reporting usage. Upgrade the license server before you replace the license, because earlier versions drop those reports.
+With mirrord-operator-license-server Helm chart version **3.253.0** or later, the dashboard keeps its history when you replace the license. If the new license is for the same subscription:
+
+* The seats in use stay in use until the next billing date. A new license with a new start date begins a new billing month on that date.
+* Operators that still have the old license keep reporting usage.
+
+Upgrade the license server to that version before you replace the license, and let the operators report to it first. Seats from before the upgrade are counted only after an operator reports with the old license.
 
 ## Getting a Utilisation Report from the License Server
 
