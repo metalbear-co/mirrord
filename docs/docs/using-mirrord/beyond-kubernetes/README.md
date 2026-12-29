@@ -4,7 +4,6 @@ description: >-
   Run a service locally while it takes over the network and environment of a
   workload running outside Kubernetes, such as an Amazon ECS task.
 tags:
-  - alpha
   - team
   - enterprise
 ---
@@ -71,8 +70,10 @@ Setup is split by what it touches, so you only redo the parts that change:
 ### Required versions
 
 * **Operator:** version **3.223.0 or later**, installed from the `metalbear/mirrord-operator` Helm chart. Follow the [Operator installation guide](../../getting-started/install-the-operator.md#custom-install-with-helm), then [enable sessions-manager](operator-hosted.md#enable-sessions-manager).
+* **Operator-hosted multi-replica routing:** Operator **3.244.0 or later**.
 * **Remote bootstrap:** `ghcr.io/metalbear-co/mirrord-remote-bootstrap:3.229.0` or later, used in the [ECS task definition](ecs.md#add-the-remote-bootstrap). Bootstrap tags follow Operator release versions, not mirrord CLI versions. Pin a release tag rather than `latest`.
 * **CLI:** mirrord **3.288.0 or later**, a regular release, installed as described in [Install mirrord](../../getting-started/install-mirrord.md).
+* **Pinning an ECS task by ARN:** mirrord **3.293.0 or later**.
 * **[AWS Batch](aws-batch.md):** the Operator and the remote bootstrap image **3.243.0 or later**, and mirrord **3.295.0 or later**.
 
 Bootstraps earlier than 3.229.0 don't connect to the MetalBear Cloud sessions-manager by default. To use one with MetalBear Cloud, set `MIRRORD_SESSIONS_MANAGER_URL=https://sm-aws-use1.app.metalbear.com/sm` on the workload, or upgrade.
@@ -170,7 +171,7 @@ The [VS Code](../../installing-mirrord/vscode.md) and [IntelliJ](../../installin
       "incoming": {
         "mode": "steal",
         "http_filter": {
-          "header_filter": "^baggage: .*mirrord-session={{ key }}.*$"
+          "header_filter": "^baggage:\\s*(.*,\\s*)?mirrord-session={{ key }}\\s*([,;].*)?$"
         }
       }
     }
@@ -189,6 +190,14 @@ It's the same session `mirrord up` starts in `split` mode: only requests carryin
 3. **Sessions-manager pairs them.** It assigns both sides to the same session and gives each a single-use credential for it.
 4. **Both sides open the session's data plane.** Sessions-manager relays mirrord traffic between them. From here, mirrord behaves as it does with a Kubernetes target: incoming requests matching your filter go to your local process, and its outgoing traffic leaves from the workload outside Kubernetes.
 
+With the MetalBear Cloud mode, or with the Operator-hosted mode and Operator **3.244.0** or later, your session covers every registered replica of the service, such as every ECS task, including replicas that register while it runs. With tag filters, it covers every [AWS Batch job](aws-batch.md#selecting-jobs-by-their-tags) they select. Requests that match your filter reach your local process whichever replica they land on. Outgoing connections leave from any of the replicas. Environment variables, files, and DNS lookups are served by one replica, the session's main replica. If it stops, another replica takes its place.
+
+{% hint style="warning" %}
+Without an HTTP filter, your session steals or mirrors the traffic of every replica. In a shared environment, this includes every task's traffic. Add an [HTTP filter](../incoming-traffic/filter-incoming-traffic.md) or pin the session to a single replica as described below.
+{% endhint %}
+
+To pin a session to a single replica, name it in the target: `serverless/<SERVICE_NAME>/container/<REPLICA_ID>`. The replica ID is the workload's `MIRRORD_REMOTE_SERVICE_REPLICA` when set, and otherwise, on ECS, the task ARN.
+
 In the Operator-hosted mode, every connection goes through your cluster's API server to the Operator; see [Operator-Hosted Sessions-Manager](operator-hosted.md#how-it-works). In the MetalBear Cloud mode, both sides connect to the MetalBear-hosted sessions-manager over HTTPS: the workload authenticates with your API key, and you with the credentials `mirrord login` stored; see [MetalBear Cloud Sessions-Manager](metalbear-cloud.md#how-it-works).
 
 ***
@@ -196,10 +205,11 @@ In the Operator-hosted mode, every connection goes through your cluster's API se
 ## Limitations
 
 * **No `replace` mode in `mirrord up`.** The `replace` mode scales down a Kubernetes deployment, statefulset or replicaset, so a service with a serverless target runs in `split` or `mirror` mode only. See [Serverless targets](../multiple-concurrent-sessions.md#serverless-targets). To run a local process in place of an AWS Batch job, use [`replace_task`](aws-batch.md#replacing-jobs) instead.
-* **One replica per session.** Your session is served by one registered replica of the service, such as one ECS task. If the service runs several, only requests that land on that replica can be stolen or mirrored. For testing, scale the service to one replica or route your test traffic to a specific one. For AWS Batch jobs, the target's tag filters pick the replica ([AWS Batch](aws-batch.md#selecting-jobs-by-their-tags)).
 * **No queue splitting, DB branching, or copied targets.** [`feature.split_queues`](../../sharing-the-cluster/queue-splitting.md), [`feature.kafka_branch`](../../sharing-the-cluster/queue-splitting/kafka.md#kafka-branching), [`feature.db_branches`](../../sharing-the-cluster/db-branching.md), and [`feature.copy_target`](../copy-target.md) aren't supported with a `serverless/` target. `mirrord up` runs the service without them and prints a warning, even when its mode asks for queue splitting or DB branching. If a service's `config_patch` sets any of them, mirrord refuses to start the session, for example with `` `feature.db_branches` is not supported with serverless targets.`` Your local process uses the same databases and queues as the workload outside Kubernetes, so its writes reach the shared data.
 * **Application container only.** Remote files and environment variables come from the application container the remote bootstrap is loaded into, not from the workload's other containers. Environment variables are read when the container starts, including those the platform injects from secrets; variables your application sets while running aren't included.
+* **Remote files don't survive their replica.** Files your local process opened remotely are on the session's main replica. If that replica stops, reading or writing those open files fails.
 * **Operator-hosted mode:**
+  * **One replica per session before Operator 3.244.0.** With an older Operator, or with the Helm value `operator.sessionsManagerMultiReplicaRouting: false`, your session is served by one registered replica of the service, such as one ECS task. If the service runs several, only requests that land on that replica can be stolen or mirrored. For testing, scale the service to one replica or route your test traffic to a specific one. For AWS Batch jobs, the target's tag filters pick the replica ([AWS Batch](aws-batch.md#selecting-jobs-by-their-tags)).
   * **Development traffic only.** Session traffic flows through your cluster's API server. That's fine for development, but don't use a mirrord session for load testing.
   * **Operator restarts end sessions.** Restarting or upgrading the Operator ends active sessions. The workload registers again on its own; rerun `mirrord up`.
   * **Long-lived connections.** Any proxy or firewall between the workload and the API server must not buffer responses and needs an idle timeout of at least 300 seconds.

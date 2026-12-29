@@ -42,6 +42,14 @@ pub(crate) enum ProgressMessage {
     NewTask(NewTaskMessage),
     Warning(WarningMessage),
     FinishedTask(FinishedTaskMessage),
+    /// The task named in the message still waits on something, so a reader that gives up on a
+    /// silent session should wait longer.
+    ///
+    /// It carries the task's name like [`ProgressMessage::NewTask`] does because the IDE
+    /// releases before this message show the `name` of any message type they don't know as
+    /// the progress text. Without a `name`, IntelliJ fails the session on a null name and VS
+    /// Code blanks its progress notification.
+    KeepAlive(NewTaskMessage),
     Info {
         message: String,
     },

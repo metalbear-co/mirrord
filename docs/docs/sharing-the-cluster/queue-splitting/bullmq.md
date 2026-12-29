@@ -1,7 +1,6 @@
 ---
 title: BullMQ
 tags:
-  - alpha
   - team
   - enterprise
 ---
@@ -10,7 +9,7 @@ tags:
 
 This page covers queue splitting for [BullMQ](https://bullmq.io/), a Redis-backed persistent job queue. For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
-For a walkthrough with a sample app, see the [tutorial](../../tutorials/queues/how-to-test-bullmq-workers.md).
+For a walkthrough with a sample app, see the [tutorial](https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-test-bullmq-workers).
 
 The word "queue" on this page refers to a BullMQ queue (backed by Redis lists, hashes, and sorted sets under the `bull:<queue>:*` key prefix).
 
@@ -121,8 +120,8 @@ Each entry in the `spec.queues` list describes a BullMQ queue consumed by the wo
 * `kind` - must be `bullMq`.
 * `clientConfig` (optional) - name of a `MirrordPropertyList` with the Redis connection. Can also be set once for all BullMQ queues with `spec.clientConfigs.bullMq`.
 * `queueConfig` (optional) - name of a `MirrordPropertyList` with forwarder tuning. Supported properties:
-  * `dequeue_timeout` - how long `BLMOVE` waits before retrying, in seconds (default: `5`).
-  * `jq_time_limit` - max milliseconds for jq filter evaluation per job (default: `200`).
+  * `dequeue_timeout_secs` - how long `BLMOVE` waits before retrying, in seconds (default: `5`).
+  * `jq_time_limit_ms` - max milliseconds for jq filter evaluation per job (default: `200`). Has no effect from mirrord operator `3.244.0`.
 * `appConfig.queue` - the BullMQ queue name. Uses the same structure as other queue services (`env`, `envLike`, `volume`, `fallback`, `valueSelector`, `valuePattern`, `containerNames`).
 
 {% hint style="warning" %}

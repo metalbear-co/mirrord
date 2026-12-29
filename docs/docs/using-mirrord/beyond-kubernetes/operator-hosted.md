@@ -2,7 +2,6 @@
 title: "Operator-Hosted Sessions-Manager"
 description: "Run sessions-manager inside the mirrord Operator, so developers can target workloads outside Kubernetes such as Amazon ECS tasks through your cluster's API server."
 tags:
-  - alpha
   - enterprise
 ---
 
@@ -84,6 +83,10 @@ Use your maintained `values.yaml`, including your license or cloud authenticatio
 {% hint style="info" %}
 If your values override the Operator image or tag, update the override to version **3.223.0 or later** too. For mirrored images, follow [Using an Internal Registry](../../managing-mirrord/operator.md#using-an-internal-registry-optional). The chart's default image needs no override.
 {% endhint %}
+
+From Operator **3.244.0**, a session that doesn't name a replica covers every replica of its service; see [How It Works](README.md#how-it-works). To keep one replica per session, set `operator.sessionsManagerMultiReplicaRouting: false` in your `values.yaml`.
+
+The session ends after 60 seconds with no live replica by default. Set `OPERATOR_SESSIONS_MANAGER_NO_LIVE_AGENT_TIMEOUT_MILLIS` through `operator.extraEnv` to change the timeout.
 
 ### Confirm sessions-manager is served
 

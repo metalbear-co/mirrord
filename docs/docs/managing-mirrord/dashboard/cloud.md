@@ -2,7 +2,6 @@
 title: Cloud Setup
 description: "How to set up the mirrord Dashboard that MetalBear hosts in the cloud."
 tags:
-  - alpha
   - team
   - enterprise
 ---

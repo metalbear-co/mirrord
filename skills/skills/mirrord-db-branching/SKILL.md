@@ -119,7 +119,7 @@ If neither is available, validate against `references/schema.json` in the mirror
 | `version` | all except generic, s3 | Engine image version (e.g. `"8.0"`, `"16"`). For generic, the tag lives in `image` and `version` is not allowed. Not accepted for S3 — there's no container to run. |
 | `provider` | s3 | Storage service hosting the branch bucket. Only `"AWS"` (default). |
 | `source` | s3, turbopuffer | Where to read the source's identity from (`connection` is accepted as an alias). S3 takes a single param, `bucket` — see [Amazon S3](#amazon-s3). turbopuffer takes `namespace`/`api_key`/`region`/`base_url` — see [turbopuffer](#turbopuffer). |
-| `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; **caps at 15 minutes**. The two are mutually exclusive. |
+| `ttl_secs` / `ttl_mins` | all | Branch time-to-live, counted from when no session is using it. Default 5 minutes; operators before 3.156.0 cap it at 15 minutes. The two are mutually exclusive. |
 | `creation_timeout_secs` | all | How long to wait for the branch to become ready. Default 60. Unrecoverable pod failures (e.g. `ImagePullBackOff`, `OOMKilled`) fail immediately instead of waiting. |
 | `copy` | all except generic | How the branch is cloned. See [Copy Modes](#copy-modes). |
 | `iam_auth` | mysql, mariadb, pg, dynamodb | IAM auth for AWS RDS / GCP Cloud SQL. See [IAM Authentication](#iam-authentication). |
@@ -159,6 +159,7 @@ Enable the matching Helm value on the operator chart, and meet the minimum versi
 | `additional_databases` (pg only) | 3.214.0 | 3.267.0 | 3.214.0 | `operator.pgBranching: true` |
 | Branch pod inherits target's `imagePullSecrets` for a custom `image` | 3.216.0 | — | 3.216.0 | (per engine above) |
 | Branch pod scheduling (`dbPod.tolerations`/`nodeSelector`/`affinity`) | 3.230.0 | — | 3.230.0 | (per engine above) |
+| MetalBear migration images by default, `dbPod.migrationImages.<tool>.tag` | 3.248.0 | — | 3.248.0 | (per engine above) |
 | ConfigMap connection source | 3.205.0 | 3.255.0 | 3.205.0 | (per engine above) |
 | MySQL/MariaDB copy carries over views, triggers, routines & server settings | 3.210.0 | — | — | (per engine above) |
 | MySQL/MariaDB `roles: full` (accounts, grants, definers) | 3.220.0 | — | — | (per engine above) |
@@ -363,7 +364,7 @@ Requires operator and Helm chart **3.214.0+** and CLI **3.267.0+**; an operator 
 
 | Mode | What's cloned | Notes |
 |------|---------------|-------|
-| `"empty"` (default) | Nothing — empty DB | For apps that run migrations / init schema on startup |
+| `"empty"` (default) | Nothing — empty DB, unless you list tables (see "Filtered clone") | For apps that run migrations / init schema on startup |
 | `"schema"` | Table structures only, no data | Not available for MongoDB, Redis, DynamoDB |
 | `"all"` | Schema **and** all data | **Small DBs only** — large copies are slow and storage-heavy |
 
@@ -390,9 +391,9 @@ operator:
 
 The declared user can also log into the branch with its real password hash in either mode (never the plaintext). Accounts other than the declared user are recreated without a password and can't log in. Accounts are fixed at branch creation — changing the Helm value or rotating a source password affects only new branches. Accounts the server or cloud provider owns (`root`, `mysql.sys`/`mariadb.sys`, `rdsadmin`, `cloudsqladmin`, …) are always skipped. See the MySQL/MariaDB docs pages for the full login-plugin and TLS/X.509 caveats.
 
-### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, MSSQL, ClickHouse, Spanner)
+### Filtered clone (SQL engines: MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL, ClickHouse, Spanner)
 
-Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables. **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`).
+Copy schema plus filtered rows per table. Combine with `"empty"` to copy **only** the listed tables (PostgreSQL, CockroachDB, MSSQL, and Spanner need operator **3.250.0+** for this; an earlier one creates an empty database). On those four in this mode, a key that matches no table (a view included) fails the branch, and views and foreign keys to unlisted tables are not copied. List too what a listed table depends on: a table that its row-level security policy reads (PostgreSQL, MSSQL) or that a function in its constraints or computed columns reads (MSSQL), a table that its triggers use, or the parent it is interleaved in (Spanner). The branch then needs access to the source as in `schema` mode, and migrations that create a listed table fail, so remove `tables` in that case. MSSQL keys name only `dbo` tables, without the schema, and Spanner tables of a named schema can't be listed. To copy the old rows of an MSSQL system-versioned (temporal) table, list its history table too (operator **3.250.0+**). **Not compatible with `"all"`** (the `tables` map is ignored if `mode` is `all`). On PostgreSQL and CockroachDB, a key without a schema names a table in `public`, so a table in another schema needs a schema-qualified key, such as `schema_a.orders`. A PostgreSQL partitioned table listed without a filter brings the rows of its partitions from operator **3.250.0**; on an earlier one, add `"filter": "true"`.
 
 ```json mirrord=feature.db_branches[]
 {
@@ -432,7 +433,7 @@ Redis supports `empty` / `all` (remote only; local always starts empty). Narrow 
 
 Customize `mysqldump` / `mariadb-dump` / `pg_dump`. Available in all copy modes. **MSSQL, MongoDB, ClickHouse do not support `dump_args`** (they use their own internal dump mechanism or don't accept custom arguments).
 - MySQL / MariaDB: default passes no args (the tool uses its own `--opt` defaults). Listed args are passed to the tool as-is and can leave out what the copy mode copies, such as stored routines with `--skip-routines`; `[]` removes the tool's built-in defaults.
-- PostgreSQL: setting `dump_args` **replaces** defaults entirely (defaults are `--no-owner --no-acl`); include them if you want to keep them; `[]` removes all.
+- PostgreSQL: setting `dump_args` **replaces** defaults entirely (defaults are `--no-owner --no-acl`); include them if you want to keep them; `[]` removes all. In mode `empty`, they apply only with `tables`, from operator **3.250.0**. Leave out `--section`, which fails the copy from operator **3.248.0**, and `--table` next to `tables`: the branch can fail, or get rows you didn't list.
 
 ```json mirrord=feature.db_branches[]
 { "copy": { "mode": "schema", "dump_args": ["--no-owner", "--no-acl", "--exclude-table=audit_logs"] } }
@@ -462,15 +463,14 @@ Liquibase keeps two history tables, and both have to come across:
 {
   "migrations": {
     "flavor": "flyway",
-    "path": "./migrations",
-    "image": "flyway/flyway:12"
+    "path": "./migrations"
   }
 }
 ```
 
 - `path`: local directory of migration files, relative to the working directory. Mutually exclusive with `locations`.
 - `locations`: Flyway locations inside `image` holding the migration files, for images with the SQL baked in. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `flyway/flyway:12`; required with `locations`).
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-flyway` at the operator's version from operator 3.248.0, `flyway/flyway:13` on 3.232.0 through 3.247.0 and `flyway/flyway:12` on 3.182.0 through 3.231.0; required with `locations`). From 3.248.0 the default carries only the PostgreSQL, MariaDB and SQL Server drivers, MySQL going through the MariaDB driver; a custom `image` needs its dialect's driver.
 
 Exactly one of `path` or `locations` is required.
 
@@ -491,7 +491,7 @@ Runs [Liquibase](https://docs.liquibase.com) changelogs (XML, YAML, JSON, or for
 - `changelog_file`: root changelog file, resolved inside the search root. Recorded in `DATABASECHANGELOG`, so changing it re-runs every changeset.
 - `path`: local directory of changelog files, relative to the working directory. Mutually exclusive with `search_path`.
 - `search_path`: Liquibase search path inside `image`, joined into `LIQUIBASE_SEARCH_PATH`. Mutually exclusive with `path`, and requires `image`.
-- `image`: optional runner image override (default `liquibase/liquibase:4.33`; required with `search_path`). The default image bundles the PostgreSQL, MariaDB, and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
+- `image`: optional runner image override (default `ghcr.io/metalbear-co/mirrord-liquibase` at the operator's version from operator 3.248.0, `liquibase/liquibase:4.33` before; required with `search_path`). From 3.248.0 the default carries only the PostgreSQL, MariaDB and SQL Server drivers; a custom image needs the driver for your dialect, and MySQL branches are reached over `jdbc:mariadb://`.
 
 Exactly one of `path` or `search_path` is required.
 
@@ -559,7 +559,7 @@ Some apps never read a connection URL from an env var — at startup they look u
 }
 ```
 
-Pair it with `"feature": { "env": { "override": { "USE_SSM": "false" } } }` (use the app's own flag name) to flip the switch on your machine only — the deployed workload is untouched. `value` is the source URL the branch copies from; with `iam_auth` set, the branch init container signs its own IAM token, so `value` needs no password and doesn't need to exist in the pod spec. `name` is taken from `value` automatically on mirrord **3.278.0+**; set it explicitly on older CLIs — the operator never reads the literal URL, so without `name` the app gets a branch URL for the `postgres` database instead of its own. To avoid inlining the URL in the config, point `connection.url` at the same SSM parameter the app reads instead, with an [`aws_ssm_parameter` source](#advanced-sources); in that case `name` is required, since mirrord never sees the URL. When copying data (`copy.mode: schema` or `all`), use `sslmode=require` in `value` even if the app itself uses `verify-full` — the branch init container has no copy of the source's CA to verify against, and `require` still encrypts the copy connection.
+Pair it with `"feature": { "env": { "override": { "USE_SSM": "false" } } }` (use the app's own flag name) to flip the switch on your machine only — the deployed workload is untouched. `value` is the source URL the branch copies from; with `iam_auth` set, the branch init container signs its own IAM token, so `value` needs no password and doesn't need to exist in the pod spec. `name` is taken from `value` automatically on mirrord **3.278.0+**; set it explicitly on older CLIs — the operator never reads the literal URL, so without `name` the app gets a branch URL for the `postgres` database instead of its own. To avoid inlining the URL in the config, point `connection.url` at the same SSM parameter the app reads instead, with an [`aws_ssm_parameter` source](#advanced-sources); in that case `name` is required, since mirrord never sees the URL. When the branch copies from the source (`copy.mode` `schema`, `all`, or, from operator **3.250.0**, `empty` with `tables`), use `sslmode=require` in `value` even if the app itself uses `verify-full` — the branch init container has no copy of the source's CA to verify against, and `require` still encrypts the copy connection.
 
 ### GCP Cloud SQL
 
@@ -845,6 +845,7 @@ A session asks for every entry with `"*"`, or for specific ones by id, under the
 - An id that matches no entry fails the session, naming the ids the workload actually has. A workload with no `dbBranches` gives no branches, and the session continues without them.
 - **Inline entries in `mirrord.json` win entirely** — with them, the session ignores the workload's `dbBranches` and reports which `MirrordSplitConfig` it passed over.
 - The actual branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch: the first session creates it from its entry, later ones attach and only have their copy mode checked — a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. `mirrord up` compares the copy modes its services ask for on these entries, and fails before any of them starts; `mirrord preview up` and `mirrord preview sync` do the same from mirrord `3.295.0`. Two sessions that request the same branch at once end up on one branch.
+- A session can ask for one of the `allowedModes` instead of the entry's `copy.mode` (`db_branching` in `mirrord up`). From operator **3.250.0**, switching an entry to `empty` also drops the entry's `copy.tables` or `copy.collections`; an entry whose own mode is `empty` keeps them.
 - Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see without reading Secrets. If two branches under one key were copied from different-looking sources, the session that got the second one is told; give both entries the same id if they were meant to be one branch.
 - The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the required operator version.
 
@@ -856,7 +857,7 @@ A session asks for every entry with `"*"`, or for specific ones by id, under the
 | Connection timeouts | Branch DBs disable SSL by default; verify the client isn't forcing SSL |
 | GCP Cloud SQL fails | Ensure the connection URL includes `sslmode=require` (source only — the branch connection is `sslmode=disable` by default, override via `query_params` if the branch itself needs TLS) |
 | Branch creation slow | `"mode": "all"` on a large DB; switch to `"schema"`/`"empty"` or filter |
-| Branch not reused | Set a matching `id` and ensure TTL (≤15 min) hasn't expired |
+| Branch not reused | Set a matching `id` and ensure the TTL hasn't expired |
 | Wrong database connected | Verify the `connection` variable(s) match the app's actual env vars |
 | DynamoDB `all` fails | `iam_auth` is required for `copy.mode: all` |
 | Filters silently dropped | Table/collection filters are incompatible with `"mode": "all"` |

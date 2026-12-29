@@ -106,7 +106,11 @@ To run the tests on a cluster of your own, pass `--//tests:cluster_runtime=none`
 
 `tests/BUILD.bazel` lists the other E2E targets, like `:e2e_operator_install`, whose tests install the operator.
 They run on a cluster of their own, `mirrord-e2e-operator`, because once the operator is in a cluster, the other tests'
-sessions would go through it.
+sessions would go through it. The target's setup makes that cluster's DNS answer that no name under `metalbear.com`
+exists, so the released operator that the tests install can't send its rejected API key to the MetalBear cloud, which
+logs a warning in production for each rejection. Each test checks this from a pod before it installs anything, so with
+`--//tests:cluster_runtime=none` the tests refuse a cluster whose DNS resolves `app.metalbear.com` or
+`analytics.metalbear.com`.
 
 A test that should run with both kinds of agent, a job and an ephemeral container, takes
 `#[values(AgentMode::Job, AgentMode::Ephemeral)] agent_mode: AgentMode` and passes `agent_mode.flags()` to
@@ -914,12 +918,11 @@ publish adds one commit to `main` of `metalbear-co/skills`, whose content is exa
 the run starts, so the next publish replaces a change made in that repository directly, and the change stays only in
 its history. A failed run posts to `#ci-alerts`.
 
-`npx skills add` and `install.sh` clone `metalbear-co/skills`, so they get every merge, but Claude Code updates an
-installed plugin only when the plugin's `version` changes. A pull request that changes `skills/skills/` or
-`skills/.claude-plugin/`, the files that Claude Code installs, must raise `version` in
-`skills/.claude-plugin/plugin.json`, and the `plan` job of `ci.yaml` fails one that doesn't.
-[`skills/CONTRIBUTING.md`](/skills/CONTRIBUTING.md#plugin-version) says what to do when that check fails in the merge
-queue.
+`npx skills add` and `install.sh` clone `metalbear-co/skills`, so they get every merge. Claude Code updates an installed
+plugin when the plugin's version changes, and `skills/.claude-plugin/plugin.json` sets no `version`, so Claude Code
+takes the commit of `metalbear-co/skills` as the version, and each publish is an update the next time Claude Code
+refreshes the marketplace. [`skills/CONTRIBUTING.md`](/skills/CONTRIBUTING.md#plugin-version) says why the version stays
+out.
 
 To publish again, for example after a failed run, re-run that run, or run the workflow from `main` with `dry_run` off.
 Either one publishes the current tip of `main`, not the commit that started the failed run. The first command below is
@@ -965,9 +968,7 @@ The skills restate what the docs say, so a docs change can leave a skill wrong. 
 [Sync skills with docs workflow](/.github/workflows/docs-sync.yaml) gives Claude the changes to the Markdown pages under
 `docs/docs/` since the last sync, and Claude updates `skills/skills/` with the prompt in
 `skills/.github/docs-sync-prompt.md`. Cubby then opens a pull request from the `auto/docs-sync` branch. CI checks it
-like any other pull request, and its description lists the skills that changed. When a skill changed, the workflow also
-raises the patch level of `version` in `skills/.claude-plugin/plugin.json`, so that the pull request passes the plugin
-version check.
+like any other pull request, and its description lists the skills that changed.
 
 `skills/.github/docs-sync-sha`, the marker, holds the commit of `main` up to which the skills are synced. A run diffs
 the pages from that commit to the tip of `main`, and its pull request writes the tip into the file, so merging it starts
@@ -1024,10 +1025,10 @@ A failed run of `main` that could open a pull request posts to `#ci-alerts`; a d
   moved. If the check of Claude's changes failed, Claude changed a file outside `skills/skills/` or one of the four
   exempt files that the prompt says never to edit. The run pushed nothing. Run a dry run from `main` to see why, and
   change the prompt if it needs to say more.
-- If the error says that a pull request from `auto/docs-sync` is open, or that the marker or the plugin version on
-  `main` changed, the run started from an older state than the repository has now, for example because only its failed
-  jobs were re-run, or another pull request that changes the skills merged while it ran. It pushed nothing. Merge or
-  close that pull request if there is one, then start a new run.
+- If the error says that a pull request from `auto/docs-sync` is open, or that the marker on `main` changed, the run
+  started from an older state than the repository has now, for example because only its failed jobs were re-run, or
+  another docs-sync pull request merged while it ran. It pushed nothing. Merge or close that pull request if there is
+  one, then start a new run.
 - If creating the token, listing the pull requests, the push or opening the pull request failed, check that Cubby is
   still installed on this repository, and that the `CUBBY_CLIENT_ID` and `CUBBY_PRIVATE_KEY` secrets are set. The fetch
   of `main` before the push uses no token, so its failure has nothing to do with Cubby.

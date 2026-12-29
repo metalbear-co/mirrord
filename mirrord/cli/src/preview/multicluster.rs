@@ -64,8 +64,8 @@ enum ReplicaWait {
     ApiErrors(kube::Error),
 }
 
-/// Waits until every workload cluster reports the preview `Ready` (or `Idle`) - the default
-/// cluster's main session and the other clusters' replica copies alike - polling the
+/// Waits until every workload cluster with the target reports the preview `Ready` (or `Idle`) -
+/// the home cluster's main session and the other clusters' replica copies alike - polling the
 /// operator's previews API — the primary aggregates each cluster's copy phase live, so this is
 /// the only place the CLI can see all clusters without holding their credentials.
 ///

@@ -11,6 +11,7 @@ members = [
     "mirrord/agent/env",
     "mirrord/agent/iptables",
     "mirrord/analytics",
+    "mirrord/apple-codesign",
     "mirrord/auth",
     "mirrord/cli",
     "mirrord/cluster-auth",
@@ -69,7 +70,6 @@ members = [
     "mirrord/sessions-manager/protocol",
     "mirrord/sip",
     "mirrord/str-win",
-    "mirrord/test-macros",
     "mirrord/test-utils",
     "mirrord/tls-util",
     "mirrord/tui",
@@ -103,7 +103,7 @@ ignored = [
 # latest commits on rustls suppress certificate verification
 [workspace.package]
 edition = "2024"
-version = "3.296.0"
+version = "3.301.1"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/metalbear/mirrord"
@@ -137,7 +137,6 @@ categories = ["development-tools", "backend", "devtool"]
 [workspace.dependencies]
 actix-codec = "0.5"
 anyhow = "1.0"
-apple-codesign = { version = "0.29", default-features = false }
 assert-json-diff = "2"
 atomic-write-file = "0.3.1"
 async-pidfd = "0.1.5"
@@ -167,6 +166,7 @@ clap_complete = "4.4.1"
 containerd-client = "0.9"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 ctor = "0.2"
+der = { version = "0.7", features = ["std"] }
 derive_more = { version = "2.0.1", features = ["debug", "eq", "from", "into", "deref", "display"] }
 dns-lookup = "3"
 dotenvy = "0.15"
@@ -180,12 +180,12 @@ exec = "0.3"
 faccess = "0.2"
 fancy-regex = { version = "0.14" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# Pinned to Frida core 17.5.1 because of https://github.com/frida/frida-gum/issues/1128, fixed in
-# Frida core 17.23.2 by https://github.com/frida/frida-gum/commit/25bd66f4300a495f1007e17f2ddb0d98735ec0cc.
-# frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file), so it is pinned too.
-# Upgrade both when a frida-gum-sys release ships Frida core >= 17.23.2.
-frida-gum = { version = "=0.17.1", features = ["auto-download", "std", "invocation-listener"] }
-frida-gum-sys = "=0.17.1"
+# Our fork, for Frida core 17.32.3, which works under gVisor's syscall patching. Go back to the
+# crates.io release once one ships this Frida core (https://github.com/frida/frida-rust/pull/253) and
+# `replace_fast_with_options` (https://github.com/frida/frida-rust/pull/254).
+# frida-gum-sys decides the Frida core version (its `FRIDA_VERSION` file).
+frida-gum = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "2aa5668a657978a8930a8503b935c4472b9cb8d3", features = ["auto-download", "std", "invocation-listener"] }
+frida-gum-sys = { git = "https://github.com/metalbear-co/frida-rust.git", rev = "2aa5668a657978a8930a8503b935c4472b9cb8d3" }
 fs4 = { version = "0.13", features = ["tokio", "sync"], default-features = false }
 futures = "0.3"
 futures-util = "0.3"
@@ -212,9 +212,9 @@ inquire = "0.9.4"
 ipnet = { version = "2.8", features = ["serde"] }
 iptables = { git = "https://github.com/metalbear-co/rust-iptables.git", rev = "75d02fcecc60b3cbbf51a1cabd373870aed1f98d" }
 itertools = "0.14.0"
-jaq-core = "2.2.1"
-jaq-json = { version = "1.1.3", features = ["serde_json"] }
-jaq-std = "2.1.2"
+jaq-core = "3.1.2"
+jaq-json = "2.0.3"
+jaq-std = "3.0.4"
 jsonschema = { version = "0.58", default-features = false }
 json-patch = { version = "4.2", default-features = false }
 k8s-cri = "0.11"
@@ -241,6 +241,7 @@ minhook-detours-rs = { git = "https://github.com/metalbear-co/minhook-detours-rs
 mirrord-agent-env = { path = "mirrord/agent/env" }
 mirrord-agent-iptables = { path = "mirrord/agent/iptables" }
 mirrord-analytics = { path = "mirrord/analytics" }
+mirrord-apple-codesign = { path = "mirrord/apple-codesign" }
 mirrord-auth = { path = "mirrord/auth" }
 mirrord-command = { path = "mirrord/command" }
 mirrord-config = { path = "mirrord/config" }
@@ -275,7 +276,6 @@ mirrord-sessions-manager-protocol = { path = "mirrord/sessions-manager/protocol"
 mirrord-remote-layer-protocol = { path = "mirrord/remote-layer-protocol" }
 mirrord-sip = { path = "mirrord/sip" }
 mirrord-str-win = { path = "mirrord/str-win" }
-mirrord-test-macros = { path = "mirrord/test-macros" }
 mirrord-test-utils = { path = "mirrord/test-utils" }
 mirrord-tls-util = { path = "mirrord/tls-util" }
 mirrord-tui = { path = "mirrord/tui" }
@@ -290,7 +290,7 @@ notify = { version = "8", features = ["macos_fsevent"] }
 null-terminated = { git = "https://github.com/metalbear-co/null-terminated.rs", default-features = false }
 num-traits = "0.2"
 objc2-core-foundation = "0.3"
-object = "0.36"
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
 once_cell = "1"
 opener = "0.8.3"
 pem = "3"
@@ -360,6 +360,7 @@ serde_urlencoded = "0.7"
 serde_with = "3.18"
 serde_yaml = "0.9"
 secrecy = "0.10"
+sha1 = "0.10"
 sha2 = "0.11"
 shellexpand = "3"
 shlex = "2"

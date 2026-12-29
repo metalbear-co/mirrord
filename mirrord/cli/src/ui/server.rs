@@ -2063,6 +2063,7 @@ mod tests {
                 http_filter: None,
                 created_at: None,
                 share: None,
+                startup_error: None,
                 auth_method: None,
             }
         }

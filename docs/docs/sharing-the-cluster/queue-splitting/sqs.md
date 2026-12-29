@@ -1,7 +1,6 @@
 ---
 title: Amazon SQS
 tags:
-  - beta
   - team
   - enterprise
 ---
@@ -450,18 +449,28 @@ It's possible the target workload's restart is not complete yet, and there are s
 
 ### If all SQS sessions are over but the remote service still didn't change back to read from the original queue
 
-When there are no more queue splitting sessions to a target, the target workload will not immediately be changed to read directly from the original queue. Instead, it will keep reading from the temporary queue until its empty, so that no messages intended for the remote service are lost.
+When there are no more queue splitting sessions to a target, the target workload will not immediately be changed to read directly from the original queue. Instead, it will keep reading from the temporary queue until it is empty, or until `spec.drainTimeout` runs out (see below).
 
 If the target workload doesn't change back within the expected time, check its logs and make sure it is consuming queue messages.
 
-If you don't want to wait for the remote service to drain the temporary queue, and you don't care about losing those messages, you can cap the wait with `spec.drainTimeout` (in seconds) on the `MirrordSplitConfig`:
+If you don't want to wait for the remote service to drain the temporary queue, you can cap the wait with `spec.drainTimeout` (in seconds) on the `MirrordSplitConfig`:
 
-| `spec.drainTimeout` | Behavior                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------- |
-| unset               | Drain indefinitely - the temporary queue is kept until the remote service empties it. |
-| `0`                 | Skip draining; delete the temporary queue immediately. Unread messages may be lost.   |
-| `N`                 | Wait up to `N` seconds for the queue to drain, then delete it.                        |
+| `spec.drainTimeout` | Behavior                                                                                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| unset               | Drain until the temporary queue is empty, or until its message counts have failed for 10 minutes in a row (see the next paragraph). |
+| `0`                 | Skip draining: restore the target at once.                                                                                          |
+| `N`                 | Wait up to `N` seconds for the queue to drain, then restore the target.                                                             |
 
-If that service is trying to consume messages correctly, and the temporary queue is already empty, but the target application still doesn't get restored to its original state, please try restarting the application, deleting any lingering `MirrordClusterSplitSession` objects, and if possible, restart the mirrord operator.
+The operator checks whether the temporary queue is empty by its message counts. While it can't read them, it keeps waiting, as it does for a queue that still holds messages, until `spec.drainTimeout` or 10 minutes of failed counts in a row, whichever comes first (mirrord operator `3.248.0` or later; earlier operators take a failed count for an empty queue).
+
+With an operator older than `3.248.0`, `0` and an `N` that runs out lose the messages still in the temporary queue.
+
+Each session's own temporary queue is deleted when its session ends, whatever it holds. When the split ends, the operator deletes the target's temporary queue only once it counts it empty (mirrord operator `3.248.0` or later). A queue that still holds messages, or whose messages the operator can't count, is kept with its messages, and the `Drained` condition in the status of the `MirrordSplitConfig` names it with its message count, or says the count is unknown. Once every target pod is restored, nothing reads that queue any more (if some pods could not be replaced, the condition says they may still read it), so consume its messages, move them to the original queue, or purge the queue yourself.
+
+The operator checks a kept queue at least every 2 minutes and deletes it once it is empty; after the first hour, it checks once an hour. Earlier operators delete the temporary queue whatever it holds.
+
+A split that was already running when the operator was upgraded gets the same handling once the new operator resumes it. A split an older operator started that ends while no operator is running is never resumed. For that split, the operator goes by the queue's name, and keeps the queue only when it has the default name (`mirrord-main-...`).
+
+If the target workload is consuming messages correctly, and the temporary queue is already empty, but the target application still doesn't get restored to its original state, please try restarting the application, deleting any lingering `MirrordClusterSplitSession` objects, and if possible, restart the mirrord operator.
 
 For compatibility with older operator releases and the legacy `containers` spelling, see [Selecting Containers](../queue-splitting.md#selecting-containers).

@@ -46,21 +46,19 @@ async fn skip_sip() {
 fn sign_binary(path: &str) -> tempfile::NamedTempFile {
     let signed_temp_file = tempfile::NamedTempFile::new().unwrap();
 
-    let mut settings = apple_codesign::SigningSettings::default();
+    let mut settings = mirrord_apple_codesign::SigningSettings::default();
     settings.set_code_signature_flags(
-        apple_codesign::SettingsScope::Main,
-        apple_codesign::CodeSignatureFlags::ADHOC | apple_codesign::CodeSignatureFlags::RESTRICT,
+        mirrord_apple_codesign::CodeSignatureFlags::ADHOC
+            | mirrord_apple_codesign::CodeSignatureFlags::RESTRICT,
     );
     settings.set_binary_identifier(
-        apple_codesign::SettingsScope::Main,
         signed_temp_file
             .path()
             .file_name()
             .unwrap()
             .to_string_lossy(),
     );
-    let signer = apple_codesign::UnifiedSigner::new(settings);
-    signer.sign_path(path, signed_temp_file.path()).unwrap();
+    settings.sign_path(path, signed_temp_file.path()).unwrap();
 
     signed_temp_file
 }

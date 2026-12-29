@@ -122,7 +122,9 @@ pub enum UiCliError {
     #[error(transparent)]
     Chaos(#[from] ChaosApiError),
 
-    #[error("failed to read the config file: {0}")]
+    /// Transparent, because every [`ConfigError`] already says what failed, and `mirrord ui`
+    /// prints each source after the message, so a prefix with the message would print it twice.
+    #[error(transparent)]
     Config(#[from] ConfigError),
 }
 

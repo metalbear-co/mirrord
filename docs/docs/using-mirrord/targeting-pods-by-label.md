@@ -66,10 +66,16 @@ Minimum versions required are mirrord operator v3.192.0 and mirrord CLI v3.246.0
 Label targeting requires a mirrord Team or Enterprise plan, and isn't available on the Free plan.
 {% endhint %}
 
+### Multi-cluster
+
+In a [multi-cluster](multi-cluster.md) setup, the session runs on every workload cluster that has a pod with the labels. Environment variables, files and outgoing connections go through one pod on the Default cluster, or on the first cluster by name that has a matching pod when the Default cluster has none.
+
+This needs operator `3.249.0` or later on the Primary, operator `3.192.0` or later on the workload clusters and mirrord `3.300.0` or later. With an older operator on the Primary or an older mirrord, the session runs on the Primary cluster only. The session is refused instead when the Primary is management-only or `multi_cluster` is `true`. Set `multi_cluster` to `false` to keep a session on the Primary cluster.
+
 ### Limitations
 
 - An empty label selector is rejected, so it can't accidentally match every pod in the namespace.
-- Not yet supported: copy_target, queue splitting, DB branching, and multi-cluster targeting.
+- Not yet supported: copy_target, queue splitting, and DB branching.
 - [Preview environments](../use-cases/preview-environments.md) can target pods by label (requires operator v3.213.0 and CLI v3.266.0 or later). A single preview session takes traffic from every pod the selector matches. Queue splitting and DB branching are not supported in preview environments with a label target.
 - Kubernetes' label selector syntax is not supported.
 

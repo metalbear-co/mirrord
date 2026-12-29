@@ -1,7 +1,6 @@
 ---
 title: "Subscribing to Events"
 tags:
-  - alpha
   - team
   - enterprise
 

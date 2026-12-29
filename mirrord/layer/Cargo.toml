@@ -66,8 +66,5 @@ test-cdylib.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-apple-codesign.workspace = true
-
 [lib]
 crate-type = ["cdylib"]

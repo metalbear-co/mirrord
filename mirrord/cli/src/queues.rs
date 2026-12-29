@@ -356,7 +356,9 @@ impl PodField {
 
 /// Prints the full detail of a single split: a key/value summary, then a table
 /// each for the requested filters, the resolved queues, the temporary queues and
-/// the target pods, and a held queues table when something is held.
+/// the target pods. A table of the queues without a filter follows the filters
+/// when there is one, and a held queues table ends the detail when something is
+/// held.
 fn print_detail(split: &QueueSplit) {
     let status = split.status.as_ref();
 
@@ -386,6 +388,18 @@ fn print_detail(split: &QueueSplit) {
             detail_cell::<FilterDetail>(|d| d.value(filter)),
         )
     });
+    // Like held queues, these are rare, so the section is left out rather than printed as
+    // `(none)`.
+    let no_filter_queues = status
+        .map(|s| s.no_filter_queues.as_slice())
+        .unwrap_or_default();
+    if !no_filter_queues.is_empty() {
+        println!("\nQueues without a filter:");
+        broker_table(no_filter_queues, |queue| {
+            (&queue.id, &queue.queue_type, "receives nothing".to_owned())
+        })
+        .printstd();
+    }
     print_broker_table(
         "Queues",
         status.map(|s| s.queues.as_slice()).unwrap_or_default(),

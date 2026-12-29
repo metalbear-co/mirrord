@@ -2,7 +2,6 @@
 title: Branch Management
 description: "See the status of the mirrord DB branches in your cluster, and remove the ones you no longer need."
 tags:
-- beta
 - team
 - enterprise
 ---

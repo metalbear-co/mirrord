@@ -1,11 +1,3 @@
-- tag: alpha
-  label: Alpha
-  icon: egg
-  color: orange
-- tag: beta
-  label: Beta
-  icon: egg-fried
-  color: yellow
 - tag: oss
   label: OSS
   icon: github
@@ -18,7 +10,3 @@
   label: Enterprise
   icon: buildings
   color: blue
-- tag: experimental
-  label: Experimental
-  icon: flask
-  color: red

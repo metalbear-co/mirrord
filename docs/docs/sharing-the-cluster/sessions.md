@@ -136,7 +136,7 @@ Earlier chart versions named these `sessionTtlSecs` and `remoteSessionTimeoutSec
 still work, so an existing values file needs no changes.
 
 Change `multiCluster.sessionSetupDeadlineSeconds` and `sessionSetupDeadlineSeconds` together. The primary creates
-a session on every cluster before a client connects to any of them, so multi-cluster sessions
+a session on every cluster that has the target before a client connects to any of them, so multi-cluster sessions
 spend longer starting up than single-cluster ones. Closing the session on the primary also closes
 it on every other cluster.
 
@@ -184,6 +184,20 @@ The session management commands are:
 - `mirrord operator session kill --id {id}` which will forcefully stop a session with `id`,
   where you may obtain the session id through `mirrord operator status`;
 
+### Stop a session that a child process keeps open
+
+A session stays open while any process that runs with mirrord is connected. A child process that your
+app leaves behind keeps the session, and any queue split it holds, open after the app is gone.
+
+1. Find the session with `mirrord session list`. It shows the process that keeps the session open.
+2. End it with `mirrord kill {id}`, or with `mirrord kill --key {key}` for every session you started
+   on this machine with that key. Its processes are killed.
+
+{% hint style="info" %}
+Ending a session with `mirrord kill` requires mirrord `3.301.2` or later. With an earlier version, use
+`mirrord operator session kill --id {id}`.
+{% endhint %}
+
 ### `sessions` RBAC
 
 Every `mirrord-operator-user` has access to **all** session operations by **default**, as it comes
@@ -211,4 +225,5 @@ rules:
 For CI identities, apply the same change to `mirrord-operator-ci`.
 
 - `mirrord operator session kill-all` requires the `deletecollection` verb;
-- `mirrord operator session kill --id {id}` requires the `delete` verb;
+- `mirrord operator session kill --id {id}`, and `mirrord kill {id}` for a session on another machine,
+  require the `delete` verb;

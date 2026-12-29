@@ -85,21 +85,23 @@ macro_rules! rlocation {
 ///
 /// When the file isn't in the runfiles, because the program's `data` must list it.
 pub fn rlocation_from(runfiles_path: &str, repository: &str) -> PathBuf {
-    let (directory, runfiles) = &*RUNFILES;
-
-    let path = runfiles
-        .rlocation_from(runfiles_path, repository)
-        .filter(|path| path.exists());
-    let Some(path) = path else {
+    try_rlocation_from(runfiles_path, repository).unwrap_or_else(|| {
         panic!(
             "{runfiles_path} isn't in the program's runfiles at {}",
-            directory.display()
-        );
-    };
+            RUNFILES.0.display()
+        )
+    })
+}
 
+/// As [`rlocation_from`], but `None` when the file isn't in the runfiles, or the program has none.
+fn try_rlocation_from(runfiles_path: &str, repository: &str) -> Option<PathBuf> {
+    let path = RUNFILES
+        .1
+        .rlocation_from(runfiles_path, repository)
+        .filter(|path| path.exists())?;
     // `RUNFILES_DIR` can be relative, and the program may start other programs in another working
     // directory.
-    std::path::absolute(path).expect("the working directory exists")
+    Some(std::path::absolute(path).expect("the working directory exists"))
 }
 
 /// Returns the absolute path of the file at `path` in the repository's `mirrord` directory, like
@@ -123,4 +125,13 @@ pub fn runfile(path: &str) -> PathBuf {
 /// When the program isn't in the runfiles, because the program's `data` must list it.
 pub fn runfile_program(path: &str) -> PathBuf {
     runfile(&format!("{path}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// As [`runfile_program`], but `None` when the program isn't in the runfiles, for a caller that
+/// may also run outside Bazel, where it has no runfiles.
+pub fn try_runfile_program(path: &str) -> Option<PathBuf> {
+    try_rlocation_from(
+        &format!("mirrord/mirrord/{path}{}", std::env::consts::EXE_SUFFIX),
+        option_env!("REPOSITORY_NAME").unwrap_or_default(),
+    )
 }

@@ -216,7 +216,7 @@ impl From<&CliError> for VerifiedConfig {
 ///
 /// {
 ///   "type": "Fail",
-///   "errors": ["mirrord-config: IO operation failed with `No such file or directory (os error 2)`"]
+///   "errors": ["Failed to verify mirrord config: failed to read config from file `./broken-config.json`: No such file or directory (os error 2)"]
 /// }
 /// ```
 #[mirrord_macros::boxed_future]

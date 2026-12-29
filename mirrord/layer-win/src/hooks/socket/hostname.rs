@@ -7,8 +7,11 @@
 #![allow(non_upper_case_globals)]
 #![allow(clippy::result_large_err)]
 
+use std::borrow::Cow;
+
 use mirrord_layer_lib::{
     error::HookResult,
+    setup::setup,
     socket::hostname::{get_remote_netbios_name, remote_hostname_string},
 };
 use winapi::{
@@ -17,6 +20,16 @@ use winapi::{
     },
     um::{errhandlingapi::SetLastError, winsock2::WSASetLastError},
 };
+
+/// Resolves the remote hostname only when the hostname feature is enabled.
+pub(super) fn remote_hostname_if_enabled() -> HookResult<Option<Cow<'static, str>>> {
+    if setup().local_hostname() {
+        tracing::debug!("Hostname feature disabled");
+        return Ok(None);
+    }
+
+    remote_hostname_string().map(Some)
+}
 
 /// What [`handle_hostname_ansi`] / [`handle_hostname_unicode`] do when the resolved name is longer
 /// than the caller's buffer.
@@ -69,7 +82,7 @@ pub(super) fn ex_w_policy(name_type: u32) -> NameTooLong {
 ///
 /// The name for `name_type`. `None` if the hostname feature is disabled or no hostname is
 /// available.
-pub fn get_hostname_for_name_type(name_type: u32) -> HookResult<Option<String>> {
+pub fn get_hostname_for_name_type(name_type: u32) -> HookResult<Option<Cow<'static, str>>> {
     use winapi::um::sysinfoapi::{
         ComputerNameDnsDomain, ComputerNameMax, ComputerNameNetBIOS, ComputerNamePhysicalDnsDomain,
         ComputerNamePhysicalNetBIOS,
@@ -86,7 +99,7 @@ pub fn get_hostname_for_name_type(name_type: u32) -> HookResult<Option<String>> 
         ComputerNameDnsDomain | ComputerNamePhysicalDnsDomain => {
             // Domain variants - return empty string (no domain info available)
             tracing::debug!("Returning empty domain name for name_type {}", name_type);
-            Ok(Some(String::new()))
+            Ok(Some(Cow::Borrowed("")))
         }
         ComputerNameNetBIOS | ComputerNamePhysicalNetBIOS => {
             // NetBIOS variants: prefer a Samba-configured NetBIOS name, otherwise fall back to the
@@ -94,13 +107,13 @@ pub fn get_hostname_for_name_type(name_type: u32) -> HookResult<Option<String>> 
             // what fits the caller's buffer (see `get_computer_name_w_detour`).
             match get_remote_netbios_name() {
                 Ok(Some(netbios_name)) if !netbios_name.is_empty() => {
-                    Ok(Some(netbios_name.to_uppercase()))
+                    Ok(Some(Cow::Owned(netbios_name.to_uppercase())))
                 }
-                _ => remote_hostname_string(true),
+                _ => remote_hostname_if_enabled(),
             }
         }
         // DNS hostname / fully-qualified variants: return the remote hostname unmodified.
-        _ => remote_hostname_string(true),
+        _ => remote_hostname_if_enabled(),
     }
 }
 
@@ -164,7 +177,7 @@ unsafe fn write_name_to_caller_buffer<T: Copy>(
 }
 
 /// Generic hostname writer for the ANSI (byte) APIs.
-pub fn handle_hostname_ansi<F, H>(
+pub fn handle_hostname_ansi<'a, F, H>(
     lpBuffer: *mut i8,
     nSize: *mut u32,
     original_fn: F,
@@ -175,7 +188,7 @@ pub fn handle_hostname_ansi<F, H>(
 ) -> i32
 where
     F: FnOnce() -> i32,
-    H: FnOnce() -> HookResult<Option<String>>,
+    H: FnOnce() -> HookResult<Option<Cow<'a, str>>>,
 {
     tracing::debug!("{} hook called", function_name);
     let (ret_ok, ret_err) = ret_vals;
@@ -217,7 +230,7 @@ where
 /// # Note
 ///
 /// Unlike [`handle_hostname_ansi`], this does not report WinSock errors.
-pub fn handle_hostname_unicode<F, H>(
+pub fn handle_hostname_unicode<'a, F, H>(
     lpBuffer: *mut u16,
     nSize: *mut u32,
     original_fn: F,
@@ -227,7 +240,7 @@ pub fn handle_hostname_unicode<F, H>(
 ) -> i32
 where
     F: FnOnce() -> i32,
-    H: FnOnce() -> HookResult<Option<String>>,
+    H: FnOnce() -> HookResult<Option<Cow<'a, str>>>,
 {
     tracing::debug!("{} hook called", function_name);
 
@@ -259,11 +272,9 @@ where
     }
 }
 
-/// Helper function to check if a hostname matches our remote hostname
-pub fn is_remote_hostname(hostname: String) -> bool {
-    // skip hostname enabled test for is_remote_hostname
-    remote_hostname_string(false)
-        .is_ok_and(|opt| opt.is_some_and(|remote_hostname| remote_hostname == hostname))
+/// Matches a substituted name for DNS resolution even when hostname substitution is disabled.
+pub fn is_remote_hostname(hostname: &str) -> bool {
+    remote_hostname_string().is_ok_and(|remote_hostname| remote_hostname == hostname)
         || get_remote_netbios_name()
             .is_ok_and(|opt| opt.is_some_and(|remote_netbios| remote_netbios == hostname))
 }
@@ -299,14 +310,13 @@ mod tests {
 
     /// Drive `handle_hostname_unicode` with a `cap`-wchar buffer; returns (ret, written, out_size).
     fn unicode(name: &str, cap: usize, policy: NameTooLong) -> (i32, String, u32) {
-        let owned = name.to_owned();
         let mut buf = vec![0u16; cap];
         let mut size = cap as u32;
         let ret = handle_hostname_unicode(
             buf.as_mut_ptr(),
             &mut size as *mut u32,
             || -999, // original_fn must not run when a hostname is available
-            || Ok(Some(owned.clone())),
+            || Ok(Some(Cow::Borrowed(name))),
             "test",
             policy,
         );
@@ -317,14 +327,13 @@ mod tests {
 
     /// Drive `handle_hostname_ansi` with a `cap`-byte buffer; returns (ret, written, out_size).
     fn ansi(name: &str, cap: usize, policy: NameTooLong) -> (i32, String, u32) {
-        let owned = name.to_owned();
         let mut buf = vec![0i8; cap];
         let mut size = cap as u32;
         let ret = handle_hostname_ansi(
             buf.as_mut_ptr(),
             &mut size as *mut u32,
             || -999,
-            || Ok(Some(owned.clone())),
+            || Ok(Some(Cow::Borrowed(name))),
             "test",
             (1, 0), // (ok, err)
             policy,

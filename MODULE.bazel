@@ -37,7 +37,6 @@ archive_override(
 
 # The C libraries that the `-sys` crates link, and the assembler that builds AWS-LC for x86-64
 # Windows (see the crate annotations below).
-bazel_dep(name = "bzip2", version = "1.0.8.bcr.5")
 bazel_dep(name = "nasm", version = "3.02")
 
 # The `nasm` module asks for rules_cc_autoconf 0.21.0, whose checker misses an `#include <iterator>`
@@ -210,11 +209,6 @@ crate.annotation_select(
     build_script_tools = ["//bazel/third_party/nasm:bin"],
     triples = ["x86_64-pc-windows-msvc"],
 )
-crate.annotation(
-    crate = "bzip2-sys",
-    gen_build_script = "off",
-    deps = ["@bzip2//:bz2"],
-)
 
 # The build scripts of these crates run `protoc`, and take the one that Bazel downloads (see
 # `//bazel/third_party/protoc`), because the machine's own would make the build depend on the
@@ -230,6 +224,13 @@ crate.annotation(
         "k8s-cri",
     ]
 ]
+
+# Our frida-rust fork doesn't list `frida-build` in its workspace members, so rules_rs can't find
+# the crate's directory by itself.
+crate.annotation(
+    crate = "frida-build",
+    strip_prefix = "frida-build",
+)
 
 # `frida-gum-sys`'s build script is off, and the targets of `frida_gum_sys` do its work with Frida's
 # devkit (see the devkit's archives below). The macro runs in the crate's own BUILD file, which only
@@ -292,7 +293,7 @@ pull(
     name = "debian",
     registry = "index.docker.io",
     repository = "library/debian",
-    digest = "sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2",
+    digest = "sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -334,7 +335,7 @@ apt.sources_list(
         "trixie-updates",
     ],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261210T143154Z"],
+    uris = ["https://snapshot.debian.org/archive/debian/20261228T023028Z"],
 )
 
 # trixie's security updates, which Debian publishes in an archive of their own.
@@ -347,7 +348,7 @@ apt.sources_list(
     components = ["main"],
     suites = ["trixie-security"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T164335Z"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261228T011331Z"],
 )
 
 # The `debian` base image has no trust store, and the CLI's HTTP clients need one, so
@@ -441,7 +442,7 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # Frida's devkit for each platform, which `//bazel/third_party/frida` selects from.
 #
 # The version must match `FRIDA_VERSION` in the `frida-gum-sys` crate.
-FRIDA_VERSION = "17.5.1"
+FRIDA_VERSION = "17.32.3"
 
 [
     http_archive(
@@ -464,10 +465,10 @@ cc_library(
         ),
     )
     for platform, sha256 in {
-        "linux-arm64": "e233a1d8a5021c40a5848008f781bd38e4a0dfe5b320b4b3bbbdb528d9d0989c",
-        "linux-x86_64": "541d4196242127273fd034bc10e775c0bf13b61049bed860556c6d85dd886ac9",
-        "macos-arm64": "895d7f285a99a4c28ed1a029a26190787f7764dc60c7e5deb18139db4193325c",
-        "macos-x86_64": "3a4db936782175f3cfe4f3c680c4520b133cb64fa804789f395486b8b162e54f",
+        "linux-arm64": "d9b18c1543afa60b1b42f3973ceac858153e4caa3fd74d277a002a18f777f6ae",
+        "linux-x86_64": "219ee93855a9b3d7355b69ac811848d42d5a07d93ac0c5ca735545b37210b4d3",
+        "macos-arm64": "bfae6c61696c7d523d448f12df8068f97f2903b8c1a00e6cba242c36ade93686",
+        "macos-x86_64": "fa1b857e779a9163fb9813bf7d4ed509c20a19d3798c2274b2476e16e0c50c4d",
     }.items()
 ]
 

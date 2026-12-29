@@ -24,7 +24,10 @@ use serde_json::{Value, json};
 
 use crate::{
     UpError,
-    config::{ModeConfig, RunType, ServiceMode, SpecifiedTarget, TargetConfig, UpConfig},
+    config::{
+        ModeConfig, RunType, ServiceMode, SpecifiedTarget, TargetConfig, UpConfig,
+        config_patch_setting,
+    },
     kube_context::UpKubeContext,
 };
 
@@ -142,8 +145,14 @@ impl UpListing {
                     mode: ModeConfig::named(&config.modes, &service.default_mode)?.incoming(),
                     mode_name: service.default_mode.clone(),
                     target: ListedTarget::of(&service.target, service.config_patch.as_ref()),
-                    context: patched_context(service.config_patch.as_ref())
-                        .unwrap_or_else(|| up_context.get_context(service.context.clone())),
+                    // The patch's `kube_context` wins over `--context`, the service's own and
+                    // `common.context`, as in `mirrord up`.
+                    context: config_patch_setting::<String>(
+                        service.config_patch.as_ref(),
+                        "kube_context",
+                    )
+                    .map(|context| context.map(Arc::from))
+                    .unwrap_or_else(|| up_context.get_context(service.context.clone())),
                     operator: None,
                     run: ListedRun {
                         r#type: service.run.r#type.clone(),
@@ -241,20 +250,6 @@ impl ListedService {
             ),
         });
         rows
-    }
-}
-
-/// The kube context a service's `config_patch` sets: `Some(None)` for one it clears, and `None`
-/// when it leaves it alone.
-///
-/// `mirrord up` merges the patch after it picks the context, so the patch wins over `--context`,
-/// the service's own and `common.context`.
-fn patched_context(patch: Option<&Value>) -> Option<Option<Arc<str>>> {
-    match patch?.get("kube_context")? {
-        Value::String(context) => Some(Some(Arc::from(context.as_str()))),
-        Value::Null => Some(None),
-        // Not a context at all: `mirrord up` refuses the patch when the service runs.
-        _ => None,
     }
 }
 

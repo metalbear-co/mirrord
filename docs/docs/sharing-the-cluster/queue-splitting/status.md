@@ -1,7 +1,6 @@
 ---
 title: Queue Splitting Status
 tags:
-  - alpha
   - team
   - enterprise
 ---
@@ -59,7 +58,7 @@ Pass a `NAME` from the list to see the full detail of a single split:
 mirrord qs status e9f285ea68abf9f9.multi-broker-consumer.deployment
 ```
 
-It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
+It prints a summary (session, namespace, user, target, phase, duration), then a table each for the filters requested in the mirrord config, the queues the operator resolved, the temporary queues it created, and the target pods. A single session can split several queues, and those queues can be of different broker types - they all show up together here. When a queue has no filter, so it receives nothing, a table after the filters lists it, as does the "WITHOUT A FILTER" section of the queues screen in `mirrord tui` (mirrord `3.298.0` or later, and mirrord operator `3.245.0` or later). While the operator has paused one of the split's Temporal task queues, a last table lists that hold.
 
 ## The `queuesplits` API
 
@@ -146,11 +145,12 @@ status:
   * `scope` - `workload` for a resource the whole split shares, which the target's pods read from, or `session` for one created for this session alone. Every session on the same target lists the same `workload` resources.
   * `original` - the original resource this one stands in for.
   * `name` - the temporary resource's name.
-* `heldQueues[]` - the Temporal task queues the operator has stopped polling for now, because the buffer of a virtual task queue it fills is full. Requires operator `3.243.0` or later, and is present only while something is held. Every session on the same task queue lists the same hold, since it stops new tasks for all of them. Each entry has an `id` and a `type`, plus:
+* `heldQueues[]` - the Temporal task queues the operator has stopped polling for now, because the buffer of a virtual task queue it fills is full. Requires operator `3.243.0` or later, and is present only while something is held. Every session on the same task queue lists the same hold, since it stops new tasks for all of them. On operator `3.248.0` or later, only the main virtual task queue holds polls, and a session whose queue is full drops its new tasks instead (see [Task buffer cap](temporal.md#task-buffer-cap)). Each entry has an `id` and a `type`, plus:
   * `queue` - the original task queue that is not polled.
   * `taskKind` - `workflow` or `activity`; each kind is held on its own.
-  * `fullQueue` - the virtual task queue whose buffer is full. It matches the `name` of a `tmpQueues` entry of this split or of another session's split on the same target. That entry's `scope` says whether the deployed workload or a session has to take tasks.
+  * `fullQueue` - the virtual task queue whose buffer is full. It matches the `name` of a `tmpQueues` entry of this split or of another session's split on the same target. That entry's `scope` says whether the deployed workload or a session has to take tasks; on operator `3.248.0` or later it is always `workload`.
   * `since` - when the hold started (present only when the operator reports it).
+* `noFilterQueues[]` - the queues that receive nothing: the session's `split_queues` entry sets no `filter`, `message_filter` or `jq_filter`, and the split config gives the queue no `keyJqFilter`. Requires operator `3.245.0` or later, and is present only when there is such a queue. Each entry has an `id` and a `type`.
 
 ### Phases
 

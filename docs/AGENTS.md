@@ -32,7 +32,7 @@ If GitBook can't sync `main`, point a space's Git Sync back at `docs-published` 
 ## Pages
 
 - A page's label in `docs/SUMMARY.md` is its title, and an optional quoted title after the path is its sidebar text. GitBook ignores `title` front matter, but `mirrord mcp` shows it, so keep it equal to the label.
-- `description` front matter is the meta description and the subtitle under the title: one sentence on what the page is for.
+- `description` front matter is the meta description and the subtitle under the title: one sentence on what the page is for, in 200 characters or fewer. GitBook cuts a longer description at 200 characters, in the middle of a word.
 - Open the body with a `# Title` line matching the label; without it, GitBook renders `##` as `<h3>`. Don't skip heading levels.
 - A moved or renamed page gets a redirect in `.gitbook.yaml`. Point it at an existing page, never at another redirect.
 

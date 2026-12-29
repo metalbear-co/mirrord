@@ -56,7 +56,7 @@ Users lack permission on mirrord's CRDs.
      - staging
      - development
    ```
-2. `helm upgrade`, then bind users/groups/service accounts to the chart's roles with your own RoleBinding/ClusterRoleBinding. Available cluster roles: `mirrord-operator-user-basic`, `mirrord-operator-user`, and `mirrord-operator-ci` (scoped for CI / preview environments). Example:
+2. `helm upgrade`, then bind users/groups/service accounts to the chart's roles with your own RoleBinding/ClusterRoleBinding. Available cluster roles: `mirrord-operator-user-basic`, `mirrord-operator-user`, and `mirrord-operator-ci` (scoped for CI / preview environments). From Operator 3.245.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants, so bind a Role with those reads to preview creators too. In multi-cluster from Operator 3.248.0 with the default `operator.multiCluster.preview.creatorCheck: primary`, only clusters that check the creator themselves need these reads: a cluster, the Primary included, when it or the Primary is set to `eachCluster` or runs an older operator or chart, and every cluster for a preview created before the Primary's upgrade until the Primary records its check at a later update it sees, such as a spec edit. A copy whose record goes starts again and fails on a cluster where the creator has no binding. Example:
    ```yaml k8s
    apiVersion: rbac.authorization.k8s.io/v1
    kind: ClusterRoleBinding
@@ -74,6 +74,8 @@ Users lack permission on mirrord's CRDs.
 
 `roleNamespaces: []` (empty) creates no namespaced roles.
 
+In multi-cluster from Operator `3.248.0`, a preview create refused with ``... `targets` named ... on this cluster, the multi-cluster primary ...`` means the creator needs `get` and `proxy` on the target in `targets` in the target's namespace **on the Primary** (the namespace must exist there). A refusal that says the Operator ``could not ask the cluster whether ... may use target`` is a failed check, not a missing grant: retry, and read the Primary's Operator log if it repeats.
+
 ## Operator pod keeps crashing or restarting
 
 ```bash
@@ -86,7 +88,7 @@ Raise resources if the cluster is large (defaults suit ~200 concurrent sessions)
 ```yaml helm-values
 operator:
   requests: { cpu: 100m, memory: 100Mi }
-  limits:   { cpu: 500m, memory: 200Mi }   # increase for more sessions
+  limits:   { cpu: 500m, memory: 384Mi }   # increase for more sessions; 200Mi before operator 3.247.0
 ```
 
 ## Port 443 conflict or unavailable

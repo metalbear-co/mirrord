@@ -1,14 +1,13 @@
 ---
 title: Google Cloud Pub/Sub
 tags:
-  - alpha
   - team
   - enterprise
 ---
 
 This page covers queue splitting for [Google Cloud Pub/Sub](https://cloud.google.com/pubsub). For the general concepts and the message filter reference shared by all queue services, see the [Queue Splitting overview](../queue-splitting.md).
 
-For a walkthrough with a sample app, see the [tutorial](../../tutorials/queues/how-to-test-gcp-pubsub-consumers.md).
+For a walkthrough with a sample app, see the [tutorial](https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-test-gcp-pubsub-consumers).
 
 The word "queue" on this page refers to a Pub/Sub subscription.
 
@@ -130,6 +129,7 @@ Whichever method you choose, the IAM service account needs the following Pub/Sub
 | ---------------------------------- | :---------------------------: | :----------------------------: |
 | `pubsub.subscriptions.consume`     |               ✓               |                ✓               |
 | `pubsub.subscriptions.get`         |               ✓               |                ✓               |
+| `pubsub.topics.get`                |               ✓               |                ✓               |
 | `pubsub.topics.attachSubscription` |                               |                ✓               |
 | `pubsub.topics.create`             |                               |                ✓               |
 | `pubsub.topics.delete`             |                               |                ✓               |
@@ -140,6 +140,8 @@ Whichever method you choose, the IAM service account needs the following Pub/Sub
 A good starting point is to assign the `roles/pubsub.editor` role to the operator's service account, scoped to the relevant project.
 
 The operator reads the temporary subscription that the deployed workload consumes before it deletes it, to check that no message in it is left unread. When messages are left, it keeps the subscription rather than lose them, and deletes it once it is empty. If the subscription's `MirrordPropertyList` is gone by then, for example with the target's namespace, the operator can't reach the subscription any more, and you must delete it yourself. Without `pubsub.subscriptions.get` and `pubsub.subscriptions.consume` on the temporary resources, the operator can't check, and deletes the subscription together with any messages still in it.
+
+With a [`tmpNameTemplate`](gcp-pubsub.md#provide-application-context) that has no `{{RANDOM}}`, a temporary topic or subscription can have the name of one that already exists in your project. The split then fails to start with an error that includes `resource already exists`, and the operator leaves the existing topic or subscription in place (mirrord operator `3.249.1` or later; earlier operators can delete it). To tell the two apart, the operator puts a `mirrord-create-id` label on the ones it creates under such a template. Without `pubsub.topics.get` and `pubsub.subscriptions.get` on the temporary resources, it can't read the label, and you must delete what a split that did not end normally leaves behind.
 
 If you enable [`gcs_event`](gcp-pubsub.md#filtering-cloud-storage-notifications) for a subscription whose notifications use the `NONE` payload format, the operator also reads object metadata from Cloud Storage with the credentials of that queue's client config property list. In that case, grant `storage.objects.get` on the relevant buckets, for example with the `roles/storage.objectViewer` role, to that identity: the service account in `credentials_json` when the list sets one (Option B), otherwise the operator's own identity (Option A).
 {% endstep %}

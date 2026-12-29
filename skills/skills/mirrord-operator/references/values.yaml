@@ -299,15 +299,24 @@ operator:
   # Requires the `mirrord-share-ingress` chart deployed with a matching `shareDomain`. Previews
   # also require `previewEnv: true`.
   shareIngress:
-    # Domain that preview and local share hosts are minted under, as `<slug>.<shareDomain>`,
-    # entered without a leading "*." wildcard. When empty, no share host is minted and neither
-    # previews nor local sessions are shareable by link.
+    # Domain that preview and local share hosts are minted under, entered without a leading "*."
+    # wildcard. Every shareable preview gets a per-service host `<service>--<key>-<random>.<shareDomain>`
+    # (or `<service>--<key>.<shareDomain>` with `stableSlugs: true`). The key's first shareable
+    # session also receives the key-level global host `<key>-<random>.<shareDomain>` (or
+    # `<key>.<shareDomain>`) for its lifetime and across replacements; existing siblings do not
+    # take it over when that session stops or expires. When empty, no share host is minted and
+    # neither previews nor local sessions are shareable by link.
     shareDomain: ""
-    # Mint share hosts without the random suffix, as `<sanitized key>.<shareDomain>` (the key
-    # lowercased, other characters turned into "-"), so a link can be built from the session key
-    # alone - for example by a PR bot from the PR number. One live session per host on the
-    # cluster: a second session whose key gives the same host fails at creation, naming the
-    # session that holds it. Sessions that already have a host keep it. The links become
+    # Mint preview share hosts without the random suffix, as `<service>--<key>.<shareDomain>`
+    # (plus `<key>.<shareDomain>` on the key's first shareable session), so links can be built from
+    # the service name and session key before the preview starts - for example by a PR bot. DNS
+    # labels are capped at 63 characters: when `<service>` and `<key>` fit within 61 characters
+    # combined, the label is `<service>--<key>` unchanged; when they exceed 61 characters, both
+    # sides are truncated to a 53-character shared budget and a deterministic 6-character hash of
+    # the full sanitized service and key is appended (`<trunc_service>--<trunc_key>--<hash>`) so
+    # long names sharing a prefix stay distinct. One live session per host on the cluster: a second
+    # session targeting a workload with the same name under the same key fails at creation, naming
+    # the session that holds it. Sessions that already have a host keep it. The links become
     # guessable, so only enable this when the ingress in front of `mirrord-share-ingress`
     # authenticates every request.
     # Local share hosts always get the random suffix, whatever this is set to.
@@ -454,7 +463,7 @@ operator:
     # clusterName: "primary"
 
     # DEFAULT CLUSTER: Where stateful operations happen (REQUIRED when multi-cluster enabled)
-    # - DB branches are created here
+    # - DB branches are created here, unless `dbBranches.location` below says otherwise
     # - File operations read/write from here
     # - Outgoing traffic originates from here
     # Must match the `name` of one of your cluster Secrets
@@ -486,13 +495,34 @@ operator:
     # deletes its child sessions on every cluster, so this must outlast setup.
     # sessionSetupDeadlineSeconds: 180
 
+    # Database branches across the fleet. Set on the primary only.
+    dbBranches:
+      # Which cluster builds a branch.
+      #
+      #   default-cluster (default) - always the DEFAULT cluster, so only a target that runs
+      #                               there can use a branch
+      #   target-cluster            - a cluster that has the target: the DEFAULT cluster when it
+      #                               does, else the first one by name
+      #
+      # Use `target-cluster` when some services with a database run only on clusters other than
+      # the default one. The branching values, such as `pgBranching`, then have to be on in the
+      # chart of the default cluster, which first receives a branch's literal connection values,
+      # and of every cluster whose targets use branches. The target's namespace has to exist on
+      # the default cluster too for a branch with literal values. The clusters that build branches
+      # also need to reach the source database. A session runs from the cluster of its branches, so
+      # services that share a branch `id` have to run on one cluster.
+      #
+      # A branch stays on the cluster that built it when this value changes.
+      location: default-cluster
+
     # Preview environment behavior across the fleet.
     preview:
       # Where a preview's pods run.
       #
       #   default-cluster (default) - pods on the DEFAULT cluster only
-      #   replicas                  - a full replica on EVERY workload cluster: own pods,
-      #                               own local HTTP steal, own local queue split
+      #   replicas                  - a full replica on EVERY workload cluster that has the
+      #                               target: own pods, own local HTTP steal, own local
+      #                               queue split
       #
       # Queue-splitting previews apply their splits on every cluster in BOTH modes - so
       # matched messages from anywhere keep reaching the preview either way; the modes only

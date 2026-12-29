@@ -530,8 +530,10 @@ impl IamAuthConfig {
 ///
 /// A requested `copy.mode` replaces only the `copy.mode` of each entry, and only for the entry's
 /// own database: the rest of its `copy` block and its additional databases stay as the entry
-/// defines them. The operator refuses a mode missing from the entry's `copy.allowedModes`, and
-/// ignores it for generic entries, which have no copy modes.
+/// defines them. From operator 3.250.0, a mode of `empty` also leaves out the `tables` or
+/// `collections` of an entry whose own mode is another one. The operator refuses a mode missing
+/// from the entry's `copy.allowedModes`, and ignores it for generic entries, which have no copy
+/// modes.
 ///
 /// Requested `migrations` replace the `migrations` of the entries they name, and only of those.
 /// A key that names no requested entry, or one whose engine runs no migrations, fails the session
@@ -1892,7 +1894,7 @@ impl ConnectionParamsVars {
 /// The time-to-live (TTL) for the branch database is set to 300 seconds by default.
 /// Users can set `ttl_secs` to customize this value according to their need. Please note
 /// that longer TTL paired with frequent mirrord session turnover can result in increased
-/// resource usage. For this reason, branch database TTL caps out at 15 min.
+/// resource usage. Operators before 3.156.0 cap it at 15 minutes.
 ///
 /// Mutually exclusive with [`ttl_mins`](#feature-db_branches-sql-ttl_mins).
 ///
@@ -2142,7 +2144,7 @@ pub struct BranchBaseConfig {
     pub id: Option<String>,
 
     /// Branch TTL in seconds, counted from when the branch is last used. Mutually exclusive
-    /// with `ttl_mins`. Defaults to 300, capped at 15 minutes.
+    /// with `ttl_mins`. Defaults to 300; operators before 3.156.0 cap it at 15 minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_secs: Option<u64>,
 

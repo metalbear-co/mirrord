@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 530" width="1200" height="530" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">One RabbitMQ splitting session</title>
   <desc id="d">A producer sends messages to a RabbitMQ queue in the RabbitMQ cluster. The mirrord operator consumes these messages. It sends messages that match filter x to a temporary queue for the local application, which runs locally with mirrord on a laptop. It sends messages that do not match the filter to a temporary queue for the deployed application. Each application consumes messages from its own temporary queue.</desc>
   <defs>
@@ -41,10 +41,10 @@
 <path d="M243.9,427.5c11.1-4.4,16-21.4,12-40.5c-0.3-0.3-0.6-0.6-0.9-0.9c2,15.9-1.2,29.1-7.6,30.2c-7.3,1.5-15.8-12-19-29.7 c-0.3-1.2-0.3-2.3-0.6-3.5h0.9l12.5-1.5l-11.1-6.5l-3.2-1.8c0-10,2.3-17.6,6.4-20.3c-1.2-2.1-2.3-4.1-3.8-6.2 c-7-4.1-13.7-5-19.3-2.6c-6.4,2.6-11.1,9.4-12.8,18.8c-1.8,10-0.3,22,4.4,33.5c3.5,8.8,8.5,16.4,14,22c0,0,0.3,0,0.3,0.3 c0.6,0.3,1.2,0.9,1.5,1.2C225.9,427.2,235.8,430.7,243.9,427.5z M204.9,319.1c11.1,2.1,19.3,9.7,24.2,15.6c2,2.3,3.8,5,5.5,7.3 c0,0,0,0,0,0.3c2,2.9,3.5,5.6,5,8.2c1.2,1.8,2,3.5,3.2,5.6l1.5,2.3c3.8,6.5,7.6,12.9,12.3,19.1c5.8,7.3,11.7,12.9,18.4,16.7 c-0.6-5-2-9.7-4.4-14.1c-0.9-1.8-0.3-3.8,1.5-4.7c1.8-0.9,3.8-0.3,4.7,1.5c2.9,5.6,4.7,11.5,5,17.9c0,0.9,0.3,3.5-1.5,5.6 c-1.2,1.2-2.6,1.8-4.1,1.8c-1.5,0-2.9-0.6-4.4-1.2c-2.6-1.5-5.3-3.2-7.9-5.3c1.7,18.5-5,34.1-17.5,39.3c-2.9,1.2-5.8,1.8-8.8,1.8 c-8.5,0-17.5-4.4-25.7-11.7c-11.4-6.2-21.6-14.7-29.5-24.7c-1.2-1.5-0.9-3.8,0.6-5c1.5-1.2,3.8-0.9,5,0.6c3.2,4.1,7,7.9,11.1,11.5 c-1.2-2.3-2.6-5-3.5-7.6c-5-12.6-6.7-25.8-4.7-37.3c2-12,8.2-20.6,16.9-24.1c4.1-1.8,8.8-2.1,13.7-1.2c-4.4-4.4-10.2-8.8-17.5-10 c-8.2-1.5-16.6,1.5-20.4,7.3c-1.2,1.5-3.2,2.1-4.7,0.9c-1.5-1.2-2-3.2-0.9-4.7C183,320.9,194.1,317.1,204.9,319.1z"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1200" height="530" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="600" fill="#ffffff"/>
 
   <!-- RabbitMQ cluster -->
-  <rect x="460" y="116" width="300" height="390" rx="16" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
+  <rect x="460" y="116" width="300" height="460" rx="16" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
   <text x="478" y="142" font-size="15" font-weight="700" fill="#4a44b8" text-anchor="start">RabbitMQ cluster</text>
 
   <!-- Producer -->
@@ -62,49 +62,49 @@
   <text x="592" y="206" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Queue</text>
 
   <!-- mirrord operator consumes the original messages -->
-  <polyline points="485,200 130,200 130,288" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <polyline points="485,200 130,200 130,323" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
   <text x="300" y="190" font-size="12.5" fill="#333344" text-anchor="middle">consume messages</text>
-  <rect x="20" y="290" width="220" height="190" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="35.0" y="346.5" width="32.0" height="57.0"/>
-  <text x="149.0" y="382" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
-  <text x="135.0" y="402" font-size="12.5" fill="#ffffff" text-anchor="middle">routes by filter</text>
+  <rect x="20" y="325" width="220" height="225" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="35.0" y="399" width="32.0" height="57.0"/>
+  <text x="149.0" y="434.5" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord operator</text>
+  <text x="135.0" y="454.5" font-size="12.5" fill="#ffffff" text-anchor="middle">routes by filter</text>
 
   <!-- Session x: temporary queue and local application -->
-  <line x1="240" y1="330" x2="483" y2="330" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="352" y="304" font-size="12.5" fill="#4a44b8" text-anchor="middle">send messages</text>
-  <text x="352" y="320" font-size="12.5" fill="#4a44b8" text-anchor="middle">matching filter x</text>
-  <rect x="485" y="290" width="250" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <line x1="699" y1="310" x2="699" y2="350" stroke="#756DF3" stroke-width="1.5"/>
-  <line x1="707" y1="310" x2="707" y2="350" stroke="#756DF3" stroke-width="1.5"/>
-  <line x1="715" y1="310" x2="715" y2="350" stroke="#756DF3" stroke-width="1.5"/>
-  <text x="592" y="327" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Temporary queue</text>
-  <text x="592" y="347" font-size="12.5" fill="#333344" text-anchor="middle">for local application x</text>
-  <line x1="735" y1="330" x2="918" y2="330" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <text x="840" y="320" font-size="12.5" fill="#4a44b8" text-anchor="middle">consume messages</text>
-  <rect x="920" y="290" width="260" height="80" rx="10" fill="#232141"/><rect x="928" y="298" width="244" height="64" rx="4" fill="#756DF3"/>
-  <path d="M920 370 H1180 L1196 384 H904 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="930" y1="375" x2="1170" y2="375" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1034" y="378.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="900" y="384" width="300" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="936.0" y="308.6" width="24.0" height="42.7"/>
-  <text x="1066.0" y="318" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Application</text>
-  <text x="1066.0" y="338" font-size="12.5" fill="#ffffff" text-anchor="middle">running locally with mirrord</text>
-  <text x="1066.0" y="355" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">filter x</text>
+  <line x1="240" y1="365" x2="483" y2="365" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="352" y="339" font-size="12.5" fill="#4a44b8" text-anchor="middle">send messages</text>
+  <text x="352" y="355" font-size="12.5" fill="#4a44b8" text-anchor="middle">matching filter x</text>
+  <rect x="485" y="325" width="250" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <line x1="699" y1="345" x2="699" y2="385" stroke="#756DF3" stroke-width="1.5"/>
+  <line x1="707" y1="345" x2="707" y2="385" stroke="#756DF3" stroke-width="1.5"/>
+  <line x1="715" y1="345" x2="715" y2="385" stroke="#756DF3" stroke-width="1.5"/>
+  <text x="592" y="362" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Temporary queue</text>
+  <text x="592" y="382" font-size="12.5" fill="#333344" text-anchor="middle">for local application x</text>
+  <line x1="735" y1="365" x2="918" y2="365" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <text x="840" y="355" font-size="12.5" fill="#4a44b8" text-anchor="middle">consume messages</text>
+  <rect x="920" y="290" width="260" height="150" rx="10" fill="#232141"/><rect x="928" y="298" width="244" height="134" rx="4" fill="#756DF3"/>
+  <path d="M920 440 H1180 L1196 454 H904 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="930" y1="445" x2="1170" y2="445" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="1034" y="448.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="900" y="454" width="300" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="936" y="336.5" width="32" height="57"/>
+  <text x="1066.0" y="353" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Application</text>
+  <text x="1066.0" y="373" font-size="12.5" fill="#ffffff" text-anchor="middle">running locally with mirrord</text>
+  <text x="1066.0" y="390" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">filter x</text>
 
   <!-- Temporary queue and deployed application -->
-  <line x1="240" y1="440" x2="483" y2="440" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="352" y="414" font-size="12.5" fill="#333344" text-anchor="middle">send messages</text>
-  <text x="352" y="430" font-size="12.5" fill="#333344" text-anchor="middle">not matching the filter</text>
-  <rect x="485" y="400" width="250" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <line x1="699" y1="420" x2="699" y2="460" stroke="#756DF3" stroke-width="1.5"/>
-  <line x1="707" y1="420" x2="707" y2="460" stroke="#756DF3" stroke-width="1.5"/>
-  <line x1="715" y1="420" x2="715" y2="460" stroke="#756DF3" stroke-width="1.5"/>
-  <text x="592" y="437" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Temporary queue</text>
-  <text x="592" y="457" font-size="12.5" fill="#333344" text-anchor="middle">for deployed application</text>
-  <line x1="735" y1="440" x2="918" y2="440" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="840" y="430" font-size="12.5" fill="#333344" text-anchor="middle">consume messages</text>
-  <rect x="920" y="400" width="260" height="80" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="1050" y="437" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Application</text>
-  <text x="1050" y="457" font-size="12.5" fill="#333344" text-anchor="middle">deployed on K8s</text>
+  <line x1="240" y1="510" x2="483" y2="510" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="352" y="484" font-size="12.5" fill="#333344" text-anchor="middle">send messages</text>
+  <text x="352" y="500" font-size="12.5" fill="#333344" text-anchor="middle">not matching the filter</text>
+  <rect x="485" y="470" width="250" height="80" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <line x1="699" y1="490" x2="699" y2="530" stroke="#756DF3" stroke-width="1.5"/>
+  <line x1="707" y1="490" x2="707" y2="530" stroke="#756DF3" stroke-width="1.5"/>
+  <line x1="715" y1="490" x2="715" y2="530" stroke="#756DF3" stroke-width="1.5"/>
+  <text x="592" y="507" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Temporary queue</text>
+  <text x="592" y="527" font-size="12.5" fill="#333344" text-anchor="middle">for deployed application</text>
+  <line x1="735" y1="510" x2="918" y2="510" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="840" y="500" font-size="12.5" fill="#333344" text-anchor="middle">consume messages</text>
+  <rect x="920" y="470" width="260" height="80" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="1050" y="507" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Application</text>
+  <text x="1050" y="527" font-size="12.5" fill="#333344" text-anchor="middle">deployed on K8s</text>
   <!-- Kubernetes logos: what runs in the cluster -->
-  <use href="#k8s" x="222" y="462" width="36" height="36"/>
-  <use href="#k8s" x="1162" y="462" width="36" height="36"/>
+  <use href="#k8s" x="222" y="532" width="36" height="36"/>
+  <use href="#k8s" x="1162" y="532" width="36" height="36"/>
   <use href="#rabbitmq" x="742" y="98" width="36" height="36"/>
 </svg>

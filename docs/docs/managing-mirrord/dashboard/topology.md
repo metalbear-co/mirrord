@@ -2,7 +2,6 @@
 title: Topology
 description: See which services your mirrord sessions call, drawn as a map of the cluster
 tags:
-  - alpha
   - team
   - enterprise
 ---

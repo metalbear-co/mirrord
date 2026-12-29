@@ -56,7 +56,12 @@ def _member_directories(rctx, root, patterns, excluded):
         parent, _, last = pattern.rpartition("/")
         if last != "*" or "*" in parent:
             fail("`{}`: only `*` as the whole last component is supported".format(pattern))
-        for entry in rctx.path(root + "/" + parent).readdir():
+
+        # `readdir` lists the entries in the file system's order, which differs between machines,
+        # and the members' order is the order of the packages in `metadata.json`, which every
+        # test reads. Sorting them keeps the file, and with it the tests' cache keys, the same on
+        # every machine.
+        for entry in sorted(rctx.path(root + "/" + parent).readdir(), key = lambda entry: entry.basename):
             # Checking `exists` isn't a read, so without `watch`, Bazel wouldn't rerun the rule when
             # a manifest is added or removed.
             manifest = entry.get_child("Cargo.toml")

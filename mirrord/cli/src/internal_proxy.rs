@@ -194,12 +194,15 @@ pub(crate) fn install_ci_shutdown_handler(
 /// `@reporter`: a reference to the reporter for chaos metrics which will not prevent the session
 /// monitor from being cancelled. To skip reporting chaos metrics (for example in tests) use
 /// [`Weak::new()`].
+///
+/// `@shutdown`: the token that ends the internal proxy, which the API's `/kill` route cancels.
 async fn start_session_monitor(
     config: &LayerConfig,
     is_operator: bool,
     reporter: Weak<RwLock<ChaosAnalyticsReporter>>,
     session_id: String,
     required_for_db_portforwards: bool,
+    shutdown: CancellationToken,
 ) -> (MonitorTx, ChaosWatcherRx) {
     use tokio::sync::watch;
 
@@ -257,8 +260,6 @@ async fn start_session_monitor(
         port_subscriptions: Vec::new(),
         config: config_value,
     };
-
-    let shutdown = CancellationToken::new();
 
     let sessions_dir = home_dir().map(|home_dir| home_dir.join(".mirrord").join("sessions"));
 
@@ -431,8 +432,15 @@ pub(crate) async fn proxy(
     // We also perform initial ping pong round to ensure that k8s runtime actually made connection
     // with the agent (it's a must, because port forwarding may be done lazily).
     let is_operator = agent_connect_info.is_operator();
-    let mut agent_conn =
-        connect_and_ping(&config, agent_connect_info.clone(), &mut analytics).await?;
+    // Only this connection takes share-link requests. The original connect info stays unmarked,
+    // because the DB port forwards below hand it to the UI daemon, which can't answer visitors.
+    let mut sink_connect_info = agent_connect_info.clone();
+    if config.share
+        && let AgentConnectInfo::Operator(session) = &mut sink_connect_info
+    {
+        session.mark_share_sink();
+    }
+    let mut agent_conn = connect_and_ping(&config, sink_connect_info, &mut analytics).await?;
     let local_session_id =
         env::var("MIRRORD_SESSION_ID").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
     let needs_db_portforwards = config.feature.db_branches.is_empty().not();
@@ -446,6 +454,7 @@ pub(crate) async fn proxy(
         Arc::downgrade(&chaos_reporter),
         local_session_id.clone(),
         needs_db_portforwards,
+        shutdown_handler.token.clone(),
     )
     .await;
     if needs_db_portforwards

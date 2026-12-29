@@ -9,7 +9,6 @@ menu:
 toc: true
 description: Introduce unexpected failures or disruptions to chaos test your app with mirrord.
 tags:
-  - alpha
   - oss
   - team
   - enterprise

@@ -276,6 +276,8 @@ Notes to convey:
 
 If the user has the mirrord-config skill, point them there for the full mirrord.json.
 
+Validate the example mirrord.json before you present it. If the mirrord MCP server is connected, call `validate_config` on the complete file, with the absolute path of the directory the user runs mirrord from as `directory`, which a relative `schema_file` or `include_directories` resolves from; otherwise, if the mirrord CLI is installed, save it and run `mirrord verify-config <file>`. Fix every issue reported and validate again until it passes. A `config_patch` for a `mirrord-up.yaml` is validated as part of that file, as the `mirrord-up` skill describes, but only by `validate_config`: the CLI's check of a `mirrord-up.yaml` skips the patches, so without the MCP server tell the user the patch wasn't validated.
+
 ## Validation
 
 ### Required field checks

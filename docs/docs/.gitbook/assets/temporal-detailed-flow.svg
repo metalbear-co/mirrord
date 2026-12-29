@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1004" width="1200" height="1004" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1136" width="1200" height="1136" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">Temporal queue splitting detailed system flow</title>
   <desc id="d">Each real Temporal task queue follows one route. Worker 1 runs with mirrord. For the split queue checkout, the operator polls the real queue and applies the filter workflow_id ^dev-. Tasks that match go to the session virtual queue mirrord-session-dev-...-checkout, which the dev local worker reads. All other tasks go to the main virtual queue mirrord-main-...-checkout, which the cluster worker reads. The split queue shipping works the same way with the filter activity_type ^ShipOrder$. The queues billing and notify are not split: the operator forwards them as-is, they stay real with no virtual queue, and the cluster worker reads them. Worker 2 runs without mirrord and polls the reports and audit queues directly, with no operator and no virtual queue. All receivers send their replies, unchanged, to Temporal on the real queue name. On your machine, the mirrord client starts your local worker and connects it through the operator proxy, with TEMPORAL_ADDRESS patched. The local worker polls mirrord-session-dev-...-checkout and mirrord-session-dev-...-shipping and receives only the tasks that match its filters.</desc>
   <defs>
@@ -33,7 +33,7 @@
 <path d="M243.9,427.5c11.1-4.4,16-21.4,12-40.5c-0.3-0.3-0.6-0.6-0.9-0.9c2,15.9-1.2,29.1-7.6,30.2c-7.3,1.5-15.8-12-19-29.7 c-0.3-1.2-0.3-2.3-0.6-3.5h0.9l12.5-1.5l-11.1-6.5l-3.2-1.8c0-10,2.3-17.6,6.4-20.3c-1.2-2.1-2.3-4.1-3.8-6.2 c-7-4.1-13.7-5-19.3-2.6c-6.4,2.6-11.1,9.4-12.8,18.8c-1.8,10-0.3,22,4.4,33.5c3.5,8.8,8.5,16.4,14,22c0,0,0.3,0,0.3,0.3 c0.6,0.3,1.2,0.9,1.5,1.2C225.9,427.2,235.8,430.7,243.9,427.5z M204.9,319.1c11.1,2.1,19.3,9.7,24.2,15.6c2,2.3,3.8,5,5.5,7.3 c0,0,0,0,0,0.3c2,2.9,3.5,5.6,5,8.2c1.2,1.8,2,3.5,3.2,5.6l1.5,2.3c3.8,6.5,7.6,12.9,12.3,19.1c5.8,7.3,11.7,12.9,18.4,16.7 c-0.6-5-2-9.7-4.4-14.1c-0.9-1.8-0.3-3.8,1.5-4.7c1.8-0.9,3.8-0.3,4.7,1.5c2.9,5.6,4.7,11.5,5,17.9c0,0.9,0.3,3.5-1.5,5.6 c-1.2,1.2-2.6,1.8-4.1,1.8c-1.5,0-2.9-0.6-4.4-1.2c-2.6-1.5-5.3-3.2-7.9-5.3c1.7,18.5-5,34.1-17.5,39.3c-2.9,1.2-5.8,1.8-8.8,1.8 c-8.5,0-17.5-4.4-25.7-11.7c-11.4-6.2-21.6-14.7-29.5-24.7c-1.2-1.5-0.9-3.8,0.6-5c1.5-1.2,3.8-0.9,5,0.6c3.2,4.1,7,7.9,11.1,11.5 c-1.2-2.3-2.6-5-3.5-7.6c-5-12.6-6.7-25.8-4.7-37.3c2-12,8.2-20.6,16.9-24.1c4.1-1.8,8.8-2.1,13.7-1.2c-4.4-4.4-10.2-8.8-17.5-10 c-8.2-1.5-16.6,1.5-20.4,7.3c-1.2,1.5-3.2,2.1-4.7,0.9c-1.5-1.2-2-3.2-0.9-4.7C183,320.9,194.1,317.1,204.9,319.1z"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1200" height="1004" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="1136" fill="#ffffff"/>
 
   <!-- Column headings -->
   <text x="105" y="28" font-size="12.5" font-weight="700" fill="#333344" text-anchor="middle">Real queue</text>
@@ -42,148 +42,148 @@
   <text x="985" y="28" font-size="12.5" font-weight="700" fill="#333344" text-anchor="middle">Receiver</text>
 
   <!-- Worker 1: split-enabled flow, with mirrord -->
-  <rect x="20" y="42" width="1120" height="438" rx="12" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
+  <rect x="20" y="42" width="1120" height="570" rx="12" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
   <text x="36" y="68" font-size="15" font-weight="700" fill="#4a44b8">Worker 1: split-enabled flow, with mirrord</text>
 
   <!-- checkout: split -->
-  <rect x="40" y="106" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="105" y="131" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">checkout</text>
-  <text x="105" y="149" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
-  <line x1="170" y1="134" x2="226" y2="134" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="230" y="99" width="220" height="70" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="238.0" y="105.0" width="26.0" height="46.3"/>
-  <text x="340" y="126" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">poll real queue</text>
-  <text x="340" y="148" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">workflow_id ^dev-</text>
-  <polyline points="450,134 488,134 488,106 516,106" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <polyline points="450,134 488,134 488,162 516,162" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <rect x="40" y="139" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="164" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">checkout</text>
+  <text x="105" y="182" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
+  <line x1="170" y1="167" x2="226" y2="167" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="230" y="132" width="220" height="70" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="238.0" y="138" width="26.0" height="46.3"/>
+  <text x="340" y="159" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">poll real queue</text>
+  <text x="340" y="181" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">workflow_id ^dev-</text>
+  <polyline points="450,167 488,167 488,106 516,106" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <polyline points="450,167 488,167 488,195 516,195" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <rect x="520" y="84" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
   <text x="660" y="111" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-main-...-checkout</text>
-  <rect x="520" y="140" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="660" y="167" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-session-dev-...-checkout</text>
+  <rect x="520" y="173" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="660" y="200" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-session-dev-...-checkout</text>
   <line x1="800" y1="106" x2="876" y2="106" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <line x1="800" y1="162" x2="876" y2="162" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <line x1="800" y1="195" x2="876" y2="195" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <rect x="880" y="84" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
   <text x="985" y="111" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
-  <rect x="880" y="140" width="210" height="44" rx="10" fill="#232141"/><rect x="888" y="148" width="194" height="28" rx="4" fill="#756DF3"/>
-  <path d="M880 184 H1090 L1106 198 H864 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="890" y1="189" x2="1080" y2="189" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="969" y="192.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="860" y="198" width="250" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="888" y="146" width="18" height="32"/>
-  <text x="995" y="167" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">dev local worker</text>
+  <rect x="880" y="140" width="210" height="110" rx="10" fill="#232141"/><rect x="888" y="148" width="194" height="94" rx="4" fill="#756DF3"/>
+  <path d="M880 250 H1090 L1106 264 H864 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="890" y1="255" x2="1080" y2="255" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="969" y="258.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="860" y="264" width="250" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="896" y="166.5" width="32" height="57"/>
+  <text x="995" y="200" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">dev local worker</text>
 
   <!-- shipping: split -->
-  <rect x="40" y="226" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="105" y="251" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">shipping</text>
-  <text x="105" y="269" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
-  <line x1="170" y1="254" x2="226" y2="254" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="230" y="219" width="220" height="70" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="240" y="223" width="18" height="32"/>
-  <text x="340" y="246" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">poll real queue</text>
-  <text x="340" y="268" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">activity_type ^ShipOrder$</text>
-  <polyline points="450,254 488,254 488,226 516,226" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <polyline points="450,254 488,254 488,282 516,282" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <rect x="520" y="204" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="660" y="231" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-main-...-shipping</text>
-  <rect x="520" y="260" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
-  <text x="660" y="287" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-session-dev-...-shipping</text>
-  <line x1="800" y1="226" x2="876" y2="226" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <line x1="800" y1="282" x2="876" y2="282" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <rect x="880" y="204" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="985" y="231" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
-  <rect x="880" y="260" width="210" height="44" rx="10" fill="#232141"/><rect x="888" y="268" width="194" height="28" rx="4" fill="#756DF3"/>
-  <path d="M880 304 H1090 L1106 318 H864 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="890" y1="309" x2="1080" y2="309" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="969" y="312.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="860" y="318" width="250" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="888" y="266" width="18" height="32"/>
-  <text x="995" y="287" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">dev local worker</text>
+  <rect x="40" y="325" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="350" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">shipping</text>
+  <text x="105" y="368" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
+  <line x1="170" y1="353" x2="226" y2="353" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="230" y="318" width="220" height="70" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="240" y="322" width="18" height="32"/>
+  <text x="340" y="345" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">poll real queue</text>
+  <text x="340" y="367" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#ffffff" text-anchor="middle">activity_type ^ShipOrder$</text>
+  <polyline points="450,353 488,353 488,292 516,292" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <polyline points="450,353 488,353 488,381 516,381" fill="none" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <rect x="520" y="270" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="660" y="297" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-main-...-shipping</text>
+  <rect x="520" y="359" width="280" height="44" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="660" y="386" font-size="12.5" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">mirrord-session-dev-...-shipping</text>
+  <line x1="800" y1="292" x2="876" y2="292" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="800" y1="381" x2="876" y2="381" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <rect x="880" y="270" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="985" y="297" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
+  <rect x="880" y="326" width="210" height="110" rx="10" fill="#232141"/><rect x="888" y="334" width="194" height="94" rx="4" fill="#756DF3"/>
+  <path d="M880 436 H1090 L1106 450 H864 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="890" y1="441" x2="1080" y2="441" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="969" y="444.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="860" y="450" width="250" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="896" y="352.5" width="32" height="57"/>
+  <text x="995" y="386" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">dev local worker</text>
 
   <!-- billing: not split -->
-  <rect x="40" y="324" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="105" y="349" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">billing</text>
-  <text x="105" y="367" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
-  <line x1="170" y1="352" x2="226" y2="352" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="230" y="324" width="220" height="56" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="238.0" y="330.0" width="24.7" height="44.0"/>
-  <text x="340" y="349" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">no split</text>
-  <text x="340" y="367" font-size="12.5" fill="#ffffff" text-anchor="middle">forwards as-is</text>
-  <line x1="450" y1="352" x2="516" y2="352" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="520" y="330" width="280" height="44" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="660" y="357" font-size="12.5" fill="#333344" text-anchor="middle"><tspan font-family="Menlo, Consolas, monospace" fill="#232141">billing</tspan>, stays real, no virtual queue</text>
-  <line x1="800" y1="352" x2="876" y2="352" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="880" y="330" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="985" y="357" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
+  <rect x="40" y="456" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="481" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">billing</text>
+  <text x="105" y="499" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
+  <line x1="170" y1="484" x2="226" y2="484" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="230" y="456" width="220" height="56" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="238.0" y="462" width="24.7" height="44.0"/>
+  <text x="340" y="481" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">no split</text>
+  <text x="340" y="499" font-size="12.5" fill="#ffffff" text-anchor="middle">forwards as-is</text>
+  <line x1="450" y1="484" x2="516" y2="484" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="520" y="462" width="280" height="44" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="660" y="489" font-size="12.5" fill="#333344" text-anchor="middle"><tspan font-family="Menlo, Consolas, monospace" fill="#232141">billing</tspan>, stays real, no virtual queue</text>
+  <line x1="800" y1="484" x2="876" y2="484" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="880" y="462" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="985" y="489" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
 
   <!-- notify: not split -->
-  <rect x="40" y="400" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="105" y="425" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">notify</text>
-  <text x="105" y="443" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
-  <line x1="170" y1="428" x2="226" y2="428" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="230" y="400" width="220" height="56" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="238.0" y="406.0" width="24.7" height="44.0"/>
-  <text x="340" y="425" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">no split</text>
-  <text x="340" y="443" font-size="12.5" fill="#ffffff" text-anchor="middle">forwards as-is</text>
-  <line x1="450" y1="428" x2="516" y2="428" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="520" y="406" width="280" height="44" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="660" y="433" font-size="12.5" fill="#333344" text-anchor="middle"><tspan font-family="Menlo, Consolas, monospace" fill="#232141">notify</tspan>, stays real, no virtual queue</text>
-  <line x1="800" y1="428" x2="876" y2="428" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <rect x="880" y="406" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="985" y="433" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
+  <rect x="40" y="532" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="557" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">notify</text>
+  <text x="105" y="575" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
+  <line x1="170" y1="560" x2="226" y2="560" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="230" y="532" width="220" height="56" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="238.0" y="538" width="24.7" height="44.0"/>
+  <text x="340" y="557" font-size="12.5" font-weight="700" fill="#ffffff" text-anchor="middle">no split</text>
+  <text x="340" y="575" font-size="12.5" fill="#ffffff" text-anchor="middle">forwards as-is</text>
+  <line x1="450" y1="560" x2="516" y2="560" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="520" y="538" width="280" height="44" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="660" y="565" font-size="12.5" fill="#333344" text-anchor="middle"><tspan font-family="Menlo, Consolas, monospace" fill="#232141">notify</tspan>, stays real, no virtual queue</text>
+  <line x1="800" y1="560" x2="876" y2="560" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="880" y="538" width="210" height="44" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="985" y="565" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">cluster worker</text>
 
   <!-- Worker 2: normal flow, no mirrord -->
-  <rect x="20" y="500" width="1120" height="192" rx="12" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
-  <text x="36" y="526" font-size="15" font-weight="700" fill="#4a44b8">Worker 2: normal flow, no mirrord</text>
+  <rect x="20" y="632" width="1120" height="192" rx="12" fill="#F5F4FE" stroke="#756DF3" stroke-width="2"/>
+  <text x="36" y="658" font-size="15" font-weight="700" fill="#4a44b8">Worker 2: normal flow, no mirrord</text>
 
   <!-- reports -->
-  <rect x="40" y="542" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="105" y="567" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">reports</text>
-  <text x="105" y="585" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
-  <line x1="170" y1="570" x2="876" y2="570" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="525" y="560" font-size="12.5" fill="#333344" text-anchor="middle">no operator, no virtual queue</text>
-  <rect x="880" y="542" width="210" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="985" y="567" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">Worker 2</text>
-  <text x="985" y="585" font-size="12.5" fill="#333344" text-anchor="middle">polls <tspan font-family="Menlo, Consolas, monospace" fill="#232141">reports</tspan> directly</text>
+  <rect x="40" y="674" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="699" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">reports</text>
+  <text x="105" y="717" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
+  <line x1="170" y1="702" x2="876" y2="702" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="525" y="692" font-size="12.5" fill="#333344" text-anchor="middle">no operator, no virtual queue</text>
+  <rect x="880" y="674" width="210" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="985" y="699" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">Worker 2</text>
+  <text x="985" y="717" font-size="12.5" fill="#333344" text-anchor="middle">polls <tspan font-family="Menlo, Consolas, monospace" fill="#232141">reports</tspan> directly</text>
 
   <!-- audit -->
-  <rect x="40" y="618" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="105" y="643" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">audit</text>
-  <text x="105" y="661" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
-  <line x1="170" y1="646" x2="876" y2="646" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="525" y="636" font-size="12.5" fill="#333344" text-anchor="middle">no operator, no virtual queue</text>
-  <rect x="880" y="618" width="210" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
-  <text x="985" y="643" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">Worker 2</text>
-  <text x="985" y="661" font-size="12.5" fill="#333344" text-anchor="middle">polls <tspan font-family="Menlo, Consolas, monospace" fill="#232141">audit</tspan> directly</text>
+  <rect x="40" y="750" width="130" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="105" y="775" font-size="12.5" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">audit</text>
+  <text x="105" y="793" font-size="12.5" fill="#333344" text-anchor="middle">real queue</text>
+  <line x1="170" y1="778" x2="876" y2="778" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="525" y="768" font-size="12.5" fill="#333344" text-anchor="middle">no operator, no virtual queue</text>
+  <rect x="880" y="750" width="210" height="56" rx="12" fill="#ffffff" stroke="#232141" stroke-width="2"/>
+  <text x="985" y="775" font-size="12.5" font-weight="700" fill="#232141" text-anchor="middle">Worker 2</text>
+  <text x="985" y="793" font-size="12.5" fill="#333344" text-anchor="middle">polls <tspan font-family="Menlo, Consolas, monospace" fill="#232141">audit</tspan> directly</text>
 
   <!-- Replies to Temporal on the real queue name -->
   <line x1="1090" y1="106" x2="1170" y2="106" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="162" x2="1170" y2="162" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="226" x2="1170" y2="226" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="282" x2="1170" y2="282" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="352" x2="1170" y2="352" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="428" x2="1170" y2="428" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="570" x2="1170" y2="570" stroke="#232141" stroke-width="2.5"/>
-  <line x1="1090" y1="646" x2="1170" y2="646" stroke="#232141" stroke-width="2.5"/>
-  <polyline points="1170,106 1170,740 404,740" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
-  <text x="1156" y="728" font-size="12.5" fill="#333344" text-anchor="end">replies, unchanged</text>
-  <rect x="40" y="712" width="360" height="56" rx="12" fill="#FFCB7D" stroke="#232141" stroke-width="2"/>
-  <text x="220" y="736" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Temporal</text>
-  <text x="220" y="756" font-size="12.5" fill="#333344" text-anchor="middle">receives replies on the real queue name</text>
+  <line x1="1090" y1="195" x2="1170" y2="195" stroke="#232141" stroke-width="2.5"/>
+  <line x1="1090" y1="292" x2="1170" y2="292" stroke="#232141" stroke-width="2.5"/>
+  <line x1="1090" y1="381" x2="1170" y2="381" stroke="#232141" stroke-width="2.5"/>
+  <line x1="1090" y1="484" x2="1170" y2="484" stroke="#232141" stroke-width="2.5"/>
+  <line x1="1090" y1="560" x2="1170" y2="560" stroke="#232141" stroke-width="2.5"/>
+  <line x1="1090" y1="702" x2="1170" y2="702" stroke="#232141" stroke-width="2.5"/>
+  <line x1="1090" y1="778" x2="1170" y2="778" stroke="#232141" stroke-width="2.5"/>
+  <polyline points="1170,106 1170,872 404,872" fill="none" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="1156" y="860" font-size="12.5" fill="#333344" text-anchor="end">replies, unchanged</text>
+  <rect x="40" y="844" width="360" height="56" rx="12" fill="#FFCB7D" stroke="#232141" stroke-width="2"/>
+  <text x="220" y="868" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Temporal</text>
+  <text x="220" y="888" font-size="12.5" fill="#333344" text-anchor="middle">receives replies on the real queue name</text>
 
   <!-- Your machine -->
-  <rect x="20" y="796" width="1160" height="176" rx="10" fill="#232141"/><rect x="28" y="804" width="1144" height="160" rx="4" fill="#F5F4FE"/>
-  <path d="M20 972 H1180 L1196 986 H4 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="30" y1="977" x2="1170" y2="977" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="584" y="980.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="0" y="986" width="1200" height="5" rx="2.5" fill="#232141"/>
-  <text x="36" y="822" font-size="15" font-weight="700" fill="#4a44b8">Your machine</text>
-  <text x="36" y="842" font-size="12.5" fill="#333344">Local workers run with mirrord. They connect through the operator proxy, not to Temporal directly.</text>
-  <rect x="40" y="858" width="420" height="94" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="49.2" y="864.0" width="31.5" height="56.1"/>
-  <text x="250" y="888" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord client</text>
-  <text x="250" y="912" font-size="12.5" fill="#ffffff" text-anchor="middle">starts your local worker and connects it</text>
-  <text x="250" y="930" font-size="12.5" fill="#ffffff" text-anchor="middle">through the operator proxy (<tspan font-family="Menlo, Consolas, monospace">TEMPORAL_ADDRESS</tspan> patched)</text>
-  <line x1="460" y1="905" x2="536" y2="905" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
-  <rect x="540" y="858" width="520" height="94" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
-  <use href="#mirrord" x="551.0" y="864.0" width="32.0" height="57.0"/>
-  <text x="800" y="882" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Dev local worker</text>
-  <text x="800" y="904" font-size="12.5" fill="#ffffff" text-anchor="middle">polls <tspan font-family="Menlo, Consolas, monospace">mirrord-session-dev-...-checkout</tspan></text>
-  <text x="800" y="922" font-size="12.5" fill="#ffffff" text-anchor="middle">and <tspan font-family="Menlo, Consolas, monospace">mirrord-session-dev-...-shipping</tspan></text>
-  <text x="800" y="940" font-size="12.5" fill="#ffffff" text-anchor="middle">receives only the tasks that match its filters</text>
+  <rect x="20" y="928" width="1160" height="176" rx="10" fill="#232141"/><rect x="28" y="936" width="1144" height="160" rx="4" fill="#F5F4FE"/>
+  <path d="M20 1104 H1180 L1196 1118 H4 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="30" y1="1109" x2="1170" y2="1109" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="584" y="1112.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="0" y="1118" width="1200" height="5" rx="2.5" fill="#232141"/>
+  <text x="36" y="954" font-size="15" font-weight="700" fill="#4a44b8">Your machine</text>
+  <text x="36" y="974" font-size="12.5" fill="#333344">Local workers run with mirrord. They connect through the operator proxy, not to Temporal directly.</text>
+  <rect x="40" y="990" width="420" height="94" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="49.2" y="996" width="31.5" height="56.1"/>
+  <text x="250" y="1020" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord client</text>
+  <text x="250" y="1044" font-size="12.5" fill="#ffffff" text-anchor="middle">starts your local worker and connects it</text>
+  <text x="250" y="1062" font-size="12.5" fill="#ffffff" text-anchor="middle">through the operator proxy (<tspan font-family="Menlo, Consolas, monospace">TEMPORAL_ADDRESS</tspan> patched)</text>
+  <line x1="460" y1="1037" x2="536" y2="1037" stroke="#756DF3" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
+  <rect x="540" y="990" width="520" height="94" rx="12" fill="#756DF3" stroke="#232141" stroke-width="2"/>
+  <use href="#mirrord" x="551.0" y="996" width="32.0" height="57.0"/>
+  <text x="800" y="1014" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">Dev local worker</text>
+  <text x="800" y="1036" font-size="12.5" fill="#ffffff" text-anchor="middle">polls <tspan font-family="Menlo, Consolas, monospace">mirrord-session-dev-...-checkout</tspan></text>
+  <text x="800" y="1054" font-size="12.5" fill="#ffffff" text-anchor="middle">and <tspan font-family="Menlo, Consolas, monospace">mirrord-session-dev-...-shipping</tspan></text>
+  <text x="800" y="1072" font-size="12.5" fill="#ffffff" text-anchor="middle">receives only the tasks that match its filters</text>
   <!-- Kubernetes logos: what runs in the cluster -->
   <!-- Kubernetes logos: what runs in the cluster -->
   
   <!-- Kubernetes logos: what runs in the cluster -->
-  <use href="#k8s" x="437" y="156" width="26" height="26"/><use href="#k8s" x="1077" y="115" width="26" height="26"/><use href="#k8s" x="437" y="276" width="26" height="26"/><use href="#k8s" x="1077" y="235" width="26" height="26"/><use href="#k8s" x="437" y="367" width="26" height="26"/><use href="#k8s" x="1077" y="361" width="26" height="26"/><use href="#k8s" x="437" y="443" width="26" height="26"/><use href="#k8s" x="1077" y="437" width="26" height="26"/><use href="#k8s" x="1077" y="585" width="26" height="26"/><use href="#k8s" x="1077" y="661" width="26" height="26"/>
+  <use href="#k8s" x="437" y="189" width="26" height="26"/><use href="#k8s" x="1077" y="115" width="26" height="26"/><use href="#k8s" x="437" y="375" width="26" height="26"/><use href="#k8s" x="1077" y="301" width="26" height="26"/><use href="#k8s" x="437" y="499" width="26" height="26"/><use href="#k8s" x="1077" y="493" width="26" height="26"/><use href="#k8s" x="437" y="575" width="26" height="26"/><use href="#k8s" x="1077" y="569" width="26" height="26"/><use href="#k8s" x="1077" y="717" width="26" height="26"/><use href="#k8s" x="1077" y="793" width="26" height="26"/>
 </svg>

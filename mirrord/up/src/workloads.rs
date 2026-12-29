@@ -8,19 +8,58 @@
 
 use std::sync::Arc;
 
+use crate::{UpError, config::config_patch_setting, list_namespaces, list_workloads};
 use futures::future::BoxFuture;
-use mirrord_config::target::{Target, TargetType};
-
-use crate::{UpError, list_namespaces, list_workloads};
+use mirrord_config::{
+    LayerConfig,
+    target::{Target, TargetType},
+};
 
 /// Where [`crate::resolve_services`] looks up the workload of a service without a `target.path`.
 #[derive(Clone)]
 pub enum WorkloadSource {
-    /// The kubeconfig: one client per kube context, reading the cluster's workloads.
+    /// The kubeconfig: one client per [`KubeConnection`], reading the cluster's workloads.
     Kubeconfig,
     /// The operator an operator login reaches. Kube contexts mean nothing there, so they are not
     /// used.
     Operator(Arc<dyn OperatorTargets>),
+}
+
+/// How a service's session reaches the cluster. A lookup of the service's workload builds its
+/// client from this, so it asks the cluster the session will run in, with the same certificate
+/// check.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct KubeConnection {
+    /// A relative path is read from the directory `mirrord up` runs in, as the pinning of each
+    /// service's kube context reads it, while a session with `run.directory` reads it from there.
+    pub(crate) kubeconfig: Option<String>,
+    pub(crate) kube_context: Option<String>,
+    /// Unset leaves the kubeconfig's own `insecure-skip-tls-verify` in force.
+    pub(crate) accept_invalid_certificates: Option<bool>,
+}
+
+impl KubeConnection {
+    /// `base` is the shared config (`common` and the environment) and `kube_context` the context
+    /// `--context`, the service's `context` or `common.context` picks. The service's
+    /// `config_patch` is merged after them, so a value it sets wins and a `null` clears it (see
+    /// [`config_patch_setting`]).
+    pub(crate) fn of_service(
+        base: &LayerConfig,
+        kube_context: Option<Arc<str>>,
+        config_patch: Option<&serde_json::Value>,
+    ) -> Self {
+        Self {
+            kubeconfig: config_patch_setting(config_patch, "kubeconfig")
+                .unwrap_or_else(|| base.kubeconfig.clone()),
+            kube_context: config_patch_setting(config_patch, "kube_context")
+                .unwrap_or_else(|| kube_context.as_deref().map(str::to_owned)),
+            accept_invalid_certificates: config_patch_setting(
+                config_patch,
+                "accept_invalid_certificates",
+            )
+            .unwrap_or(base.accept_invalid_certificates),
+        }
+    }
 }
 
 /// The targets the operator of an operator login lists for the logged-in user. The CLI
@@ -109,7 +148,10 @@ mod tests {
     use std::{path::PathBuf, str::FromStr, sync::Mutex};
 
     use futures::{FutureExt, executor::block_on};
-    use mirrord_config::config::EnvKey;
+    use mirrord_config::{
+        LayerFileConfig,
+        config::{ConfigContext, EnvKey, MirrordConfig},
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -380,28 +422,53 @@ mod tests {
         );
     }
 
-    /// A `config_patch` value wins over `common`, a `null` clears it, and a patch that leaves it
-    /// alone keeps `common`'s, as the patch merges into the session's config.
+    /// A `config_patch` value wins over what `common`, the environment and the kube context flags
+    /// set, a `null` clears it, and a patch that leaves it alone keeps the earlier one, as the
+    /// patch merges into the session's config.
     #[test]
-    fn a_config_patch_overrides_the_common_certificate_setting() {
-        let service = |patch: serde_json::Value| {
-            serde_json::from_value::<crate::ServiceConfig>(serde_json::json!({
-                "run": { "command": ["echo"] },
-                "config_patch": patch,
-            }))
-            .expect("a valid service")
+    fn a_config_patch_overrides_the_shared_connection_settings() {
+        let mut base = LayerFileConfig::default()
+            .generate_config(&mut ConfigContext::default())
+            .expect("the default config");
+        base.kubeconfig = Some("/shared/kubeconfig".to_owned());
+        base.accept_invalid_certificates = Some(true);
+        let connection = |patch: serde_json::Value| {
+            KubeConnection::of_service(&base, Some(Arc::from("shared")), Some(&patch))
         };
 
-        let patched = service(serde_json::json!({ "accept_invalid_certificates": true }));
-        assert_eq!(patched.accept_invalid_certificates(None), Some(true));
-
-        let cleared = service(serde_json::json!({ "accept_invalid_certificates": null }));
-        assert_eq!(cleared.accept_invalid_certificates(Some(true)), None);
-
-        let untouched = service(serde_json::json!({ "env": {} }));
         assert_eq!(
-            untouched.accept_invalid_certificates(Some(true)),
-            Some(true)
+            connection(serde_json::json!({
+                "kubeconfig": "/own/kubeconfig",
+                "kube_context": "own",
+                "accept_invalid_certificates": false,
+            })),
+            KubeConnection {
+                kubeconfig: Some("/own/kubeconfig".to_owned()),
+                kube_context: Some("own".to_owned()),
+                accept_invalid_certificates: Some(false),
+            }
+        );
+
+        assert_eq!(
+            connection(serde_json::json!({
+                "kubeconfig": null,
+                "kube_context": null,
+                "accept_invalid_certificates": null,
+            })),
+            KubeConnection {
+                kubeconfig: None,
+                kube_context: None,
+                accept_invalid_certificates: None,
+            }
+        );
+
+        assert_eq!(
+            connection(serde_json::json!({ "env": {} })),
+            KubeConnection {
+                kubeconfig: Some("/shared/kubeconfig".to_owned()),
+                kube_context: Some("shared".to_owned()),
+                accept_invalid_certificates: Some(true),
+            }
         );
     }
 }

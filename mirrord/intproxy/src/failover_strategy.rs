@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     time::Duration,
 };
@@ -8,7 +8,6 @@ use mirrord_intproxy_protocol::{
     IncomingRequest, LayerId, LayerToProxyMessage, LocalMessage, MessageId, ProcessInfo,
     ProxyToLayerMessage,
 };
-use mirrord_protocol::FileRequest;
 #[cfg(unix)]
 use nix::{
     errno::Errno,
@@ -28,16 +27,17 @@ use crate::{
     process_termination, quiesce_and_collect_layers,
 };
 
-/// Agent failure retains its pre-existing graceful policy; CI shutdown terminates a registered
-/// PID once so stop never escalates using an ID that may have been reused.
+/// Agent failure gives processes a grace period; a requested shutdown (`mirrord ci stop`,
+/// `mirrord kill`) terminates a registered PID once, so it never escalates using an ID that may
+/// have been reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TerminationPolicy {
     AgentFailure,
-    CiShutdown,
+    Shutdown,
 }
 
 // Terminal agent failure preserves the grace given to ordinary exec processes. Escalation uses
-// saved PIDs and can hit a reused ID; CI stop uses the separate single-shot policy instead.
+// saved PIDs and can hit a reused ID; a requested shutdown uses the single-shot policy.
 #[cfg(all(unix, not(test)))]
 const AGENT_FAILURE_GRACE: Duration = Duration::from_secs(1);
 #[cfg(all(unix, test))]
@@ -103,6 +103,13 @@ pub(super) struct FailoverStrategy {
     /// shutdown path tear them down instead of leaving silent processes that keep holding their
     /// ports.
     connected_layers: HashMap<LayerId, ProcessInfo>,
+    /// Layer registrations and requests the failed proxy held back while it reconnected to the
+    /// agent.
+    ///
+    /// The layer initializer acknowledges a registration before the proxy gets it, so a queued
+    /// layer already runs as a mirrord process and must be registered here to be terminated, and
+    /// a queued request must be answered like any other.
+    reconnect_task_queue: VecDeque<ProxyMessage>,
 }
 
 impl FailoverStrategy {
@@ -119,6 +126,7 @@ impl FailoverStrategy {
             any_connection_accepted: failed_proxy.any_connection_accepted,
             fail_cause: error,
             connected_layers: failed_proxy.connected_layers,
+            reconnect_task_queue: failed_proxy.reconnect_task_queue.unwrap_or_default(),
         }
     }
 
@@ -132,7 +140,7 @@ impl FailoverStrategy {
     /// every connected process so the failure is loud and nothing lingers.
     ///
     /// On Unix the agent-failure policy gives processes one second to shut down on SIGTERM;
-    /// unlike CI stop, it intentionally retains the earlier delayed SIGKILL behavior.
+    /// unlike a requested shutdown, it intentionally retains the earlier delayed SIGKILL behavior.
     fn connected_processes(&self) -> HashSet<i32> {
         if self.connected_layers.is_empty() {
             return HashSet::new();
@@ -170,7 +178,7 @@ impl FailoverStrategy {
                         terminate_after_agent_failure(pids).await;
                         Ok(())
                     }
-                    TerminationPolicy::CiShutdown => {
+                    TerminationPolicy::Shutdown => {
                         process_termination::terminate_processes(pids).await
                     }
                 }
@@ -194,6 +202,10 @@ impl FailoverStrategy {
 
         while let Some((layer_id, message_id)) = failover.pending_layers.pop() {
             failover.send_error_to_layer(layer_id, message_id).await;
+        }
+
+        for message in std::mem::take(&mut failover.reconnect_task_queue) {
+            failover.handle(message).await;
         }
 
         // The inherited registrations are already handled on entry. A later registration can
@@ -245,7 +257,7 @@ impl FailoverStrategy {
         let pids = shutdown_layers.pids();
         if !pids.is_empty() {
             let policy = if shutdown.is_cancelled() {
-                TerminationPolicy::CiShutdown
+                TerminationPolicy::Shutdown
             } else {
                 TerminationPolicy::AgentFailure
             };
@@ -351,8 +363,7 @@ impl FailoverStrategy {
         }: FromLayer,
     ) {
         match message {
-            LayerToProxyMessage::File(FileRequest::Close(_) | FileRequest::CloseDir(_))
-            | LayerToProxyMessage::Incoming(IncomingRequest::PortUnsubscribe(_)) => {
+            LayerToProxyMessage::Incoming(IncomingRequest::PortUnsubscribe(_)) => {
                 tracing::info!(message = ?message, "Proxy in failover mode, ignoring a message");
             }
             _ => self.send_error_to_layer(layer_id, message_id).await,
@@ -480,7 +491,7 @@ mod tests {
             .extend(pids.iter().map(|pid| (*pid, signal)));
     }
 
-    /// The agent-failure path retains the grace period even though CI shutdown kills once.
+    /// The agent-failure path retains the grace period even though a requested shutdown kills once.
     #[cfg(unix)]
     #[tokio::test]
     async fn agent_failure_allows_term_handler_before_kill() {
@@ -543,7 +554,7 @@ mod tests {
                         let invocations = invocations.clone();
                         let signals = signals.clone();
                         async move {
-                            assert_eq!(policy, TerminationPolicy::CiShutdown);
+                            assert_eq!(policy, TerminationPolicy::Shutdown);
                             invocations.lock().unwrap().push(pids.clone());
                             record_signals(&pids, Signal::SIGKILL, &signals);
                             Ok(())
@@ -564,9 +575,9 @@ mod tests {
         assert_eq!(signals.len(), 1);
     }
 
-    /// A failed CI shutdown signal must surface even though the proxy still drains its tasks.
+    /// A failed shutdown signal must surface even though the proxy still drains its tasks.
     #[tokio::test]
-    async fn ci_shutdown_reports_process_termination_failure() {
+    async fn shutdown_reports_process_termination_failure() {
         let (failover, _proxy_addr) = make_failover([INHERITED_PID]).await;
         let shutdown = CancellationToken::new();
         shutdown.cancel();
@@ -577,7 +588,7 @@ mod tests {
                 Duration::from_secs(60),
                 &shutdown,
                 |pids, policy| async move {
-                    assert_eq!(policy, TerminationPolicy::CiShutdown);
+                    assert_eq!(policy, TerminationPolicy::Shutdown);
                     assert_eq!(pids, HashSet::from([INHERITED_PID]));
                     Err(crate::process_termination::ProcessTerminationError(1))
                 },
@@ -725,7 +736,7 @@ mod tests {
                         move |pids, policy| {
                             let invocations = invocations.clone();
                             async move {
-                                assert_eq!(policy, TerminationPolicy::CiShutdown);
+                                assert_eq!(policy, TerminationPolicy::Shutdown);
                                 invocations.lock().unwrap().push(pids);
                                 Ok(())
                             }
@@ -788,7 +799,7 @@ mod tests {
                                             finish_inherited_termination.notified().await;
                                             record_signals(&pids, Signal::SIGKILL, &signals);
                                         }
-                                        TerminationPolicy::CiShutdown => {
+                                        TerminationPolicy::Shutdown => {
                                             record_signals(&pids, Signal::SIGKILL, &signals);
                                         }
                                     }

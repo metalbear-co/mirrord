@@ -51,7 +51,7 @@ Preview environments **deploy an image into a shared cluster and route live traf
 - An **environment key** is the unifying identifier. It scopes HTTP/queue traffic filtering, ties together multiple preview pods, can drive database branches, and lets developers share the same preview. It is auto-generated if you don't supply one.
 - **Reaching a preview** requires sending the filter header (e.g. `baggage: mirrord-session=<key>`). Developers can inject it with the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser) or `curl`. For non-technical stakeholders, `mirrord-share-ingress` mints a plain HTTPS link that injects the header server-side — see [Sharing a preview via a link](#sharing-a-preview-via-a-link).
 - **Local session precedence:** if a developer runs `mirrord exec` against the same deployment with the same environment key, the local session takes over — the preview environment is paused for the duration and resumes automatically when the local session ends.
-- **Multi-cluster:** with `operator.multiCluster.preview.mode: replicas` set on every cluster (operator/chart `3.193.0`+, mirrord `3.247.0`+), a preview runs a replica pod on **every** Workload cluster instead of only the Default cluster, so HTTP traffic is served wherever it enters and all replicas share one branch database over an operator-to-operator tunnel. This is a cluster-admin Helm setting — see the `mirrord-operator` skill for setup; nothing about the preview config or CLI usage below changes.
+- **Multi-cluster:** with `operator.multiCluster.preview.mode: replicas` set on every cluster (operator/chart `3.193.0`+, mirrord `3.247.0`+), a preview runs a replica pod on **every** Workload cluster that has the target instead of only the Default cluster, so HTTP traffic is served wherever it enters and all replicas share one branch database over an operator-to-operator tunnel. This is a cluster-admin Helm setting — see the `mirrord-operator` skill for setup; nothing about the preview config or CLI usage below changes.
 - **Service meshes:** on a mesh-injected target, the preview pod gets a sidecar like any other pod, which would otherwise capture and reject the operator's incoming (filter-matched) connections — for example under `STRICT` mTLS. The operator automatically excludes the session's subscribed ports from the sidecar's inbound interception on **Istio** and **Linkerd** (their respective port-exclusion annotations); the sidecar still handles the preview's outgoing traffic. Other meshes (e.g. Kuma) aren't handled automatically — traffic to the preview fails there unless a cluster admin sets an equivalent exclusion for all preview pods via the operator's preview pod configuration.
 
 **Preview environment vs. a normal mirrord session:** `mirrord exec` runs your *local* process as if in the cluster (great for one developer iterating). A *preview environment* deploys a *built image* server-side and routes only filtered traffic to it — shareable and durable, ideal for CI, demos, async review, and AI agents deploying a change for the team to look at before merge.
@@ -65,6 +65,7 @@ Preview environments **deploy an image into a shared cluster and route live traf
 | **Helm flag** | The operator must be deployed with preview environments enabled (see below). |
 | **License** | Preview environments require the **Enterprise** plan. A [free trial](https://app.metalbear.com/account/sign-up) is minted as Enterprise, so previews work for its duration; an agent working on a cluster with no license can offer that trial and start it once the user agrees — see the `mirrord-operator` skill's Agent-Started Trials section. |
 | **Cluster access** | A valid kubeconfig reachable from wherever you run preview (laptop or CI runner). |
+| **Creator's reads** | From Operator 3.245.0 whoever creates the preview needs `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload (`list` on pods instead for a label target, `get` on the Service and `list` on pods for a Service target, `get` on the namespace without a target, and also `get` on the workload a Rollout's `workloadRef` names), and `get` on every ConfigMap and Secret the target's pods read. In multi-cluster from 3.248.0 with the default `operator.multiCluster.preview.creatorCheck: primary`, the workload and ConfigMap/Secret reads are needed only where a cluster checks the creator itself (see the troubleshooting row on `may not read target`). See [Cluster access for CI](#cluster-access-for-ci-least-privilege) for a Role. |
 | **A built, pushed image** | Preview deploys an *image*, not local source. The preview pod is a copy of the **target's pod spec with the image swapped**, so it pulls with the **same credentials as the target** — there is no separate registry config for previews. Push the preview tag to the **same registry and repository the target already pulls from**, or it fails with `ErrImagePull`. |
 
 `operator.previewEnv` must be `true` in the operator's Helm values. Recent chart versions default it to `true`; older chart versions default to `false`, so set it explicitly when installing one of those:
@@ -121,10 +122,11 @@ Example `start` output:
     * key: alice-checkout-fix
     * namespace: staging
     * session: <target>-<key>-<id>
-    * preview URL: https://<slug>.<shareDomain>
+    * preview URL: https://<service>--alice-checkout-fix-<random>.<shareDomain>
+    * global URL: https://alice-checkout-fix-<random>.<shareDomain>
 ```
 
-The `preview URL` line only appears when [link sharing](#sharing-a-preview-via-a-link) is configured on the cluster.
+The `preview URL` line (and `global URL` when the session holds the key's global link) only appears when [link sharing](#sharing-a-preview-via-a-link) is configured on the cluster.
 
 ### Preview config (`mirrord.json`)
 
@@ -223,7 +225,7 @@ mirrord preview start -t deployment/app -i myrepo/app:pr-123 -k pr-123 --resourc
 
 mirrord only takes what can affect the preview pod from the files: **the target itself** (its pod template becomes the preview pod's spec, with your image — the live target is used if the files don't define it) and **the ConfigMaps/Secrets the pod uses** (via `env`, `envFrom`, or volumes). Everything else (an Ingress, another Deployment) is skipped even if it changed, and objects identical to what's live are skipped too. Live objects are never modified — a changed or new ConfigMap/Secret is created as a copy owned by the preview and deleted when the preview ends; Secret values are sent to the operator the same way as `secret_mounts`, never inlined on the `PreviewSession` resource.
 
-Before creating anything, mirrord validates the files: a non-YAML file fails with its line/column before the cluster is contacted, and every changed object is dry-run validated by the cluster (creates nothing) — a rejection stops the command with the API server's reason, and a preview already running under the same key is left alone. The comparison and dry runs use **your own credentials**, not the operator's, so the operator never reads your Secrets — you need `get` on the target and its ConfigMaps/Secrets, and `create` (dry-run) on their kinds. A CI identity that deploys the service usually has both; `mirrord-operator-ci` alone has neither, but `--resource` still works without them — mirrord says which objects it couldn't read or validate, falls back to the file version for those, and a rejected object fails the preview only when the operator creates it.
+Before creating anything, mirrord validates the files: a non-YAML file fails with its line/column before the cluster is contacted, and every changed object is dry-run validated by the cluster (creates nothing) — a rejection stops the command with the API server's reason, and a preview already running under the same key is left alone. The comparison and dry runs use **your own credentials**, not the operator's, so the operator never reads your Secrets — you need `get` on the target and its ConfigMaps/Secrets, and `create` (dry-run) on their kinds. A CI identity that deploys the service usually has both; `mirrord-operator-ci` alone has neither, but `--resource` still works without them — mirrord says which objects it couldn't read or validate, falls back to the file version for those, and a rejected object fails the preview only when the operator creates it. The preview itself still needs the reads its creator always needs (see [Cluster access for CI](#cluster-access-for-ci-least-privilege)): `get` on the target workload and on every ConfigMap and Secret its pods read that your files do not supply. Three features read the live objects even when your files supply a copy: a database branch `value_pattern` override (everything the live container's env reads, in the template and every running target pod), a queue split that rewrites the target's env (the ConfigMaps that env reads), and a queue split that fills a file your copy lacks (the target's volume). In multi-cluster from 3.248.0 with the default `operator.multiCluster.preview.creatorCheck: primary`, these reads are needed only where a cluster checks the creator itself.
 
 `mirrord preview diff` runs the same checks and prints what differs, without creating anything:
 
@@ -311,13 +313,13 @@ Key points:
 - **Per-service setup.** Each preview is created as `mirrord preview start` would for that service's `target`/`context`/`ignore_ports`/`config_patch`, in `split` mode (`http_filter` replaces the default `baggage: mirrord-session=<key>` filter); `default_mode`/`env`/`run`/`skip` are ignored. Queues are split by the key and, for a single-workload target, the operator's default database branches apply too — set `feature.split_queues`/`feature.db_branches` (`[]` to turn off) in `config_patch` to change either. `config_patch` can set any option except `feature.preview.image`.
 - **Checks first.** Every service is validated before anything starts — an unknown/duplicate `--image` service, no service with an image, a colliding `MIRRORD_<SERVICE>_IMAGE`, a previewed service with `target: none` or an unfindable target (`mirrord preview up` never prompts), two previewed services sharing a target, two previewed services asking for one shared DB branch with different copy modes (mirrord `3.295.0`+), or an invalid/unsupported `config_patch` all fail the whole command with nothing created.
 - **Reruns.** Running it again with the same key replaces each previewed service's session and keeps its preview URL; a service that gets no image on the rerun keeps its earlier preview until stopped or its TTL expires.
-- **Link sharing.** Leave `operator.shareIngress.stableSlugs` off — a stable slug comes from the key alone, so every service under one key would collide except the first.
+- **Link sharing.** Each service gets its own `<service>--<key>-<random>.<shareDomain>` host (or `<service>--<key>.<shareDomain>` with `operator.shareIngress.stableSlugs: true`, where `<service>` is the target workload's sanitized `metadata.name`), so multiple services under one key work with `stableSlugs` enabled as well. Whichever service starts first under the key also receives the key's global link (`<key>-<random>.<shareDomain>` or `<key>.<shareDomain>`), printed as `global URL`.
 
 ## Sharing a preview via a link
 
 By default, reaching a preview requires injecting the `baggage: mirrord-session=<key>` header — fine for developers (via the [mirrord Browser Extension](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser) or `curl`), but a non-starter for a non-technical stakeholder. **`mirrord-share-ingress`** moves that header injection to a server-side component so a plain HTTPS link works with nothing to install on the recipient's side.
 
-- Each shareable preview is reachable at its own host, `<slug>.<shareDomain>`, printed by `mirrord preview start` as the `preview URL`. The `slug` mirrors the preview's key with a random suffix (e.g. `pr-myrepo-a1b2c3`) — recognizable but unguessable ([stable share hosts](#stable-share-hosts) drop the suffix). When the TTL expires the host stops resolving and falls through to a "preview not found" page: by default it redirects to your app domain after a few seconds; with `shareIngress.notFound.redirect: false` (chart **3.215.0+**) it's a plain 404 with no redirect, refresh, or JavaScript, and `appDomain` isn't needed.
+- Each shareable preview is reachable at its own per-service host, `<service>--<key>-<random>.<shareDomain>` (where `<service>` is the target workload's sanitized `metadata.name`), printed by `mirrord preview start` as the `preview URL` ([stable share hosts](#stable-share-hosts) drop the random suffix to mint `<service>--<key>.<shareDomain>`). The first shareable preview under a key also receives the key-level global link (`<key>-<random>.<shareDomain>` with the same random suffix, or `<key>.<shareDomain>` with `stableSlugs: true`), printed as `global URL`, for its lifetime. When that session stops or expires while siblings remain live, existing siblings (even when replaced) do not take it over — the next brand-new session started under the key without a carried host claims the global link. When the TTL expires the host stops resolving and falls through to a "preview not found" page: by default it redirects to your app domain after a few seconds; with `shareIngress.notFound.redirect: false` (chart **3.215.0+**) it's a plain 404 with no redirect, refresh, or JavaScript, and `appDomain` isn't needed.
 - **The preview URL works with any HTTP filter.** A preview with a custom `http_filter` (a path filter, a different header, composed filters) additionally routes requests carrying the share link's injected baggage header, so its own filter keeps working for regular traffic while the link always reaches the preview.
 
 **How it works:** `mirrord-share-ingress` runs as its own Deployment + Service, watches Preview Environments, matches each request's host to a live preview, injects `baggage: mirrord-session=<key>`, and forwards to the Service named after the preview's target. The operator's filtered steal then routes the request to the preview pod — exactly as the browser extension's header would, matching the injected header in addition to the session's own filter. With operator and share-ingress chart **3.230.0+**, it picks the Service port whose `targetPort` is a port the preview steals on, preferring the first port in `feature.network.incoming.ports`, or Service port `80` when unset (for a headless Service, the stolen port itself); earlier versions always use the first port in `feature.network.incoming.ports`, or `80` when unset. A target without such a Service can't be reached through its link, and a connection that doesn't complete within five seconds returns a 502 — set the chart's `server.logLevel` to `share_ingress=debug,mirrord=info,warn` to log where each request is forwarded.
@@ -359,7 +361,7 @@ By default, reaching a preview requires injecting the `baggage: mirrord-session=
 
 ### Stable share hosts
 
-By default the slug carries a random suffix, so the link only exists once `mirrord preview start` prints it. A cluster admin can set `operator.shareIngress.stableSlugs: true` when the link needs to exist before that — for example a PR bot that posts the preview URL built from the PR number before the preview even starts:
+By default the slug carries a random suffix, so the link only exists once `mirrord preview start` prints it. A cluster admin can set `operator.shareIngress.stableSlugs: true` when the link needs to exist before that — for example a PR bot that posts the preview URL built from the service name and PR number before the preview even starts:
 
 ```yaml helm-values
 operator:
@@ -369,9 +371,9 @@ operator:
     stableSlugs: true
 ```
 
-With it on, the host is `<sanitized key>.<shareDomain>`: the key lowercased, every other character replaced with `-`, runs of `-` collapsed, and the whole label cut at 63 characters — a preview keyed `pr-myrepo-42` is reachable at `pr-myrepo-42.preview.example.com` regardless of whether the session has started yet.
+With it on, the per-service host is `<service>--<key>.<shareDomain>`, where `<service>` is the target workload's sanitized `metadata.name` and `<key>` is the sanitized environment key: each part is lowercased, runs of other characters are collapsed to a single `-`, and edge dashes are trimmed. A preview of `deployment/web` keyed `pr-myrepo-42` is reachable at `web--pr-myrepo-42.preview.example.com` (and if it is the first shareable session under that key, also at `pr-myrepo-42.preview.example.com`). DNS labels are capped at 63 characters: short names stay `<service>--<key>.<shareDomain>`. When `<service>--<key>` exceeds 63 characters with `stableSlugs: true`, the operator shortens both names and adds a deterministic hash, so links for names over the limit can't be built in advance and should be read from the `preview URL` in the CLI output.
 
-Since anyone who knows the key can build the link, it becomes guessable — only turn this on when the ingress in front of `mirrord-share-ingress` authenticates every request. A cluster allows only one live session per host: starting a second session whose key gives the same host fails immediately with `share host <host> is already held by live preview session <namespace>/<name>` — stop that session or pick a different key. Failed sessions and sessions being deleted don't hold their host, so restarting a preview under the same key reuses the same link.
+Since anyone who knows the service name and key can build the link, it becomes guessable — only turn this on when the ingress in front of `mirrord-share-ingress` authenticates every request. A cluster allows only one live session per host: starting a second session under the same key for a workload with the same `metadata.name` (e.g. `web` in two namespaces, or a Deployment and a Rollout both named `web`), or with two keys that sanitize to the same value, fails immediately with `share host <host> is already held by live preview session <namespace>/<name>` — stop that session, pick a different key, or set `stableSlugs: false`. Failed sessions and sessions being deleted don't hold their service host, so restarting the same service under the same key reuses the same link. A `Failed` session still keeps the key-level global link reserved for its own service until the session is deleted, so a new service cannot take the global link while the first session is `Failed`.
 
 ## Mode 2 — CI with the mirrord-preview GitHub Action
 
@@ -383,7 +385,7 @@ The CI job needs a kubeconfig to run `mirrord preview`, but **not** cluster-admi
 
 Set it up in three steps:
 
-1. **Create an identity and grant it the role** — a `ServiceAccount` (the identity), a `ClusterRoleBinding` attaching `mirrord-operator-ci` to it, and a `kubernetes.io/service-account-token` Secret to mint a token:
+1. **Create an identity and grant it the role** — a `ServiceAccount` (the identity), a `ClusterRoleBinding` attaching `mirrord-operator-ci` to it, a Role and RoleBinding for the reads a preview's creator needs, and a `kubernetes.io/service-account-token` Secret to mint a token. From Operator 3.245.0 the preview's creator also needs `get` on the target workload and on every ConfigMap and Secret the target's pods read, which no chart role grants: the operator refuses the preview with `may not read target` or `may not get Secret` without them. In multi-cluster from 3.248.0 with the default `operator.multiCluster.preview.creatorCheck: primary`, only clusters that check the creator themselves need these reads: a cluster, the Primary included, when it or the Primary is set to `eachCluster` or runs an older operator or chart, and every cluster for a preview created before the Primary's upgrade until the Primary records its check at a later update it sees, such as a spec edit. A copy whose record goes starts again and fails on a cluster where the creator has no binding.
 
    ```yaml k8s
    apiVersion: v1
@@ -400,6 +402,34 @@ Set it up in three steps:
    roleRef:
      kind: ClusterRole
      name: mirrord-operator-ci
+     apiGroup: rbac.authorization.k8s.io
+   ---
+   # Reads of what a preview copies; keep the kinds you preview. A label target needs `list` on pods,
+   # a Service target `get` on the Service and `list` on pods, a Rollout with `workloadRef` `get` on
+   # the workload it names (`podtemplates` for a PodTemplate), a preview without a target `get` on
+   # this namespace (the `namespaces` rule).
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: Role
+   metadata: { name: preview-ci-target-reader, namespace: staging }
+   rules:
+     - { apiGroups: ["apps"], resources: ["deployments", "statefulsets", "replicasets"], verbs: ["get"] }
+     - { apiGroups: ["batch"], resources: ["jobs", "cronjobs"], verbs: ["get"] }
+     - { apiGroups: ["argoproj.io"], resources: ["rollouts"], verbs: ["get"] }
+     - { apiGroups: [""], resources: ["pods", "services"], verbs: ["get", "list"] }
+     - { apiGroups: [""], resources: ["podtemplates"], verbs: ["get"] }
+     - { apiGroups: [""], resources: ["configmaps", "secrets"], verbs: ["get"] }
+     - { apiGroups: [""], resources: ["namespaces"], resourceNames: ["staging"], verbs: ["get"] }
+   ---
+   apiVersion: rbac.authorization.k8s.io/v1
+   kind: RoleBinding
+   metadata: { name: preview-ci-target-reader, namespace: staging }
+   subjects:
+     - kind: ServiceAccount
+       name: preview-ci
+       namespace: staging
+   roleRef:
+     kind: Role
+     name: preview-ci-target-reader
      apiGroup: rbac.authorization.k8s.io
    ---
    apiVersion: v1
@@ -422,7 +452,7 @@ Set it up in three steps:
        echo "KUBECONFIG=$PWD/kubeconfig" >> "$GITHUB_ENV"
    ```
 
-A token with only this ClusterRole can manage preview environments but can't read or modify other cluster resources. Cloud OIDC / Workload Identity Federation is a good alternative to a stored token; either way, keep the RBAC scoped to `mirrord-operator-ci`.
+A token with only this ClusterRole and Role can manage preview environments and read what they copy, but can't modify other cluster resources. Cloud OIDC / Workload Identity Federation is a good alternative to a stored token; either way, keep the RBAC scoped to `mirrord-operator-ci` and the reads above.
 
 ### Action inputs
 
@@ -553,6 +583,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 |-------|----------|
 | Preview feature unavailable / operator error | Need Operator 3.142.0+ with `operator.previewEnv: true` (default on recent chart versions, but must be set explicitly on older ones), CLI 3.189.0+, and the **Enterprise** plan. See `mirrord-operator` skill. |
 | Traffic never reaches the preview pod | Check the `header_filter` regex matches the header you send, the env key matches, and that intermediate services **propagate the header** on outgoing calls. On a service mesh other than Istio/Linkerd, the sidecar may be rejecting the operator's inbound connection — see [Service meshes](#how-preview-environments-work). |
+| Preview fails with `created this preview and may not use target`, `may not read target` or `may not get Secret`, or its create is refused with ``... `targets` named ... on this cluster, the multi-cluster primary ...`` | From Operator 3.245.0 the operator checks the preview's creator (in multi-cluster from 3.248.0 with the default `operator.multiCluster.preview.creatorCheck: primary`, the Primary checks only the `targets` grant, when the preview is created or its creator, its target or the namespace of its workloads changes, and a workload cluster that trusts the Primary's record skips the rest; `eachCluster`, or an older operator checks all of it, see the operator's SSO docs): `get` and `proxy` on the target in `targets` (the chart roles grant these), `get` on the target workload, and `get` on every ConfigMap and Secret the target's pods read. Grant the missing one with a Role in the target's namespace on the cluster that refused: on the Primary for the `targets` refusal of a create (the namespace must exist there), on the workload cluster that failed the copy otherwise, as in the CI RBAC example above. |
 | `ErrImagePull` / `401 Unauthorized` on the preview pod | The preview pulls with the **target's** credentials (no separate registry config). Push the preview tag to the same registry and repository the target already pulls from. Common trap: a brand-new `ghcr.io` package created by a workflow's `GITHUB_TOKEN` starts **private**. |
 | `preview start` refuses — session already exists | A previous run's session for that key+target is still alive. Pass `--force` to replace it. |
 | Preview pod never becomes "Ready" | Expected — the inserted readinessGate keeps it un-Ready so the Service doesn't route to it. Filtered traffic still reaches it via the headless service. |
@@ -565,7 +596,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 | Need a config option the Action doesn't expose | Use `extra_config` (deep-merged JSON). |
 | `preview start` fails with `no Pod is ready to be a session target` | The preview uses HTTP filtering or DB branching, which need a running target pod, but the target has zero running pods. Only a **queue-splitting-only** preview (or a [CronJob target](#targeting-cronjobs)) can target a workload with no running pods — see [Targeting scaled-to-zero workloads](#targeting-scaled-to-zero-workloads-queue-splitting-only). |
 | CronJob preview rejects `network.incoming`/`idle`/`replicas`/a `value_pattern` branch param | Expected — a CronJob preview has no long-running pod. See [Targeting CronJobs](#targeting-cronjobs). |
-| Second preview session fails with `share host <host> is already held by...` | [Stable share hosts](#stable-share-hosts) are enabled and another live session's key sanitizes to the same host. Stop that session or pick a different key. |
+| Second preview session fails with `share host <host> is already held by...` | [Stable share hosts](#stable-share-hosts) are enabled and another live session derives the same `<service>--<key>` host (for example two workloads with the same `metadata.name` under one key, or two keys that sanitize identically). Stop that session, pick a different key, or set `stableSlugs: false`. |
 | `preview start`/`diff --resource` refuses, or mirrord says it couldn't read/validate an object | Needs CLI 3.266.0+ and operator 3.213.0+; not yet supported with a management-only multi-cluster operator. Without `get`/`create` (dry-run) on the target or its ConfigMaps/Secrets, mirrord falls back to the file version for those objects and only fails the preview if the operator later rejects one — see [Building a Preview From Your Manifests](#building-a-preview-from-your-manifests). |
 
 ## Response Guidelines
@@ -582,7 +613,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 **User:** "Set up per-PR preview environments for my service in GitHub Actions."
 
 **Response:**
-1. Confirm: Operator 3.142.0+ with `previewEnv: true` and Enterprise license? Which cloud (for cluster auth)? Target deployment + namespace?
+1. Confirm: Operator 3.142.0+ with `previewEnv: true` and Enterprise license? Which cloud (for cluster auth)? Target deployment + namespace? Does the CI identity have `get` on the target workload and its ConfigMaps and Secrets (needed from Operator 3.245.0; in multi-cluster from 3.248.0 with the default `creatorCheck: primary`, only where a cluster checks the creator itself)?
 2. Provide a `pull_request` workflow that builds+pushes the image, authenticates to the cluster, then runs `metalbear-co/mirrord-preview` with `action: start`, `target`, `image`, `filter` keyed to `{{ key }}`, `key: pr-...`, and a TTL.
 3. Add a `closed`-event job with `action: stop` and the same `key`.
 4. Recommend `concurrency` per PR and reminding the user to propagate the filter header across services.
@@ -590,7 +621,7 @@ The typical flow: on PR open/push, CI builds the image(s), pushes to a registry,
 ## Learn More
 
 - [mirrord Preview Environments docs](https://metalbear.com/mirrord/docs/use-cases/preview-environments)
-- [Preview Environments in CI docs](https://metalbear.com/mirrord/docs/use-cases/preview-environments/preview-environments-in-ci)
+- [Preview Environments in CI docs](https://metalbear.com/mirrord/docs/guides/ci-and-preview-environments/preview-environments-in-ci)
 - [mirrord-preview GitHub Action](https://github.com/metalbear-co/mirrord-preview)
 - [mirrord Browser Extension (set the header for reviewers)](https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser)
 - [Reference workflow (playground)](https://github.com/metalbear-co/playground/blob/main/.github/workflows/preview-shop-pr.yml)

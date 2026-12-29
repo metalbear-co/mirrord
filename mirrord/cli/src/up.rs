@@ -716,14 +716,20 @@ fn record_outcome(result: &Result<(), UpCliError>, analytics: &mut Analytics) {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
-    use std::process::ExitStatus;
+    use std::{
+        path::{Path, PathBuf},
+        process::ExitStatus,
+        str::FromStr,
+    };
 
     use mirrord_config::target::TargetType;
     use mirrord_up::{
         IncompatibleTarget, OutputFormat, SelectError, ServiceMode, TargetValidationError,
     };
+    use tokio::sync::Mutex;
 
     use super::*;
+    use crate::tls_test_server::self_signed_https_server;
 
     /// The services of the up file `yaml` as `mirrord up` assembles them. Every target is named,
     /// so nothing is looked up in a cluster.
@@ -807,6 +813,146 @@ mod tests {
             ]
             .into()
         );
+    }
+
+    /// Starts an API server with a self-signed certificate that lists one available
+    /// `deployment/api` and nothing else, and returns a kubeconfig whose `self-signed` context
+    /// points at it with nothing that trusts the certificate. Its current context points at a
+    /// closed port, so only a lookup that takes the context from the service reaches the server.
+    async fn self_signed_api_server(directory: &Path) -> PathBuf {
+        let address = self_signed_https_server(|path| {
+            let items = if path.ends_with("/deployments") {
+                r#"[{"metadata":{"name":"api"},"status":{"availableReplicas":1}}]"#
+            } else {
+                "[]"
+            };
+            format!(r#"{{"apiVersion":"v1","kind":"List","metadata":{{}},"items":{items}}}"#)
+        })
+        .await;
+
+        let kubeconfig = directory.join("kubeconfig");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "apiVersion: v1
+kind: Config
+clusters:
+- name: self-signed
+  cluster:
+    server: https://{address}
+- name: closed
+  cluster:
+    server: https://127.0.0.1:1
+users:
+- name: dev
+  user:
+    token: dev-token
+contexts:
+- name: self-signed
+  context:
+    cluster: self-signed
+    user: dev
+- name: closed
+  context:
+    cluster: closed
+    user: dev
+current-context: closed
+"
+            ),
+        )
+        .expect("write a kubeconfig");
+        kubeconfig
+    }
+
+    /// Held by each case of [`kubeconfig_lookup_connects_as_the_services_session`] while it sets
+    /// `MIRRORD_ACCEPT_INVALID_CERTIFICATES` and reads it back through `mirrord up`.
+    static ACCEPT_INVALID_CERTIFICATES_ENV: Mutex<()> = Mutex::const_new(());
+
+    /// A service without `target.path` is looked up through the kubeconfig the way its own
+    /// session connects: the kubeconfig and kube context its `config_patch` names, and the
+    /// certificate setting of `common` and the environment, overridden by the `config_patch`.
+    /// Against an API server with a self-signed certificate, only a service whose setting accepts
+    /// it finds its workload; the others fail the run on the certificate, as their sessions
+    /// would.
+    #[rstest::rstest]
+    #[case::accepted_by_the_config_patch_only(None, None, Some(true), true)]
+    #[case::accepted_by_the_environment(Some(true), None, None, true)]
+    #[case::verified_with_no_setting(None, None, None, false)]
+    #[case::verified_when_the_config_patch_overrides_common(None, Some(true), Some(false), false)]
+    #[tokio::test]
+    async fn kubeconfig_lookup_connects_as_the_services_session(
+        #[case] environment: Option<bool>,
+        #[case] common: Option<bool>,
+        #[case] config_patch: Option<bool>,
+        #[case] found: bool,
+    ) {
+        // The cases take turns on the variable, also under a plain `cargo test`, which runs
+        // them as threads of one process.
+        let _environment = ACCEPT_INVALID_CERTIFICATES_ENV.lock().await;
+        let directory = tempfile::tempdir().expect("create a temp dir");
+        let kubeconfig = self_signed_api_server(directory.path()).await;
+        // SAFETY: `cargo xtask test-ut` runs the tests with nextest, which gives each test its
+        // own process, so no other thread reads the environment meanwhile. The variable is set
+        // or removed in every case, so the shell's value never decides one.
+        unsafe {
+            match environment {
+                Some(accept) => {
+                    std::env::set_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES", accept.to_string())
+                }
+                None => std::env::remove_var("MIRRORD_ACCEPT_INVALID_CERTIFICATES"),
+            }
+        }
+
+        let common = common
+            .map(|accept| format!("common: {{ accept_invalid_certificates: {accept} }}"))
+            .unwrap_or_default();
+        let accept = config_patch
+            .map(|accept| format!("accept_invalid_certificates: {accept}"))
+            .unwrap_or_default();
+        // A JSON string is a YAML string, whatever characters the temp path holds.
+        let kubeconfig = serde_json::to_string(&kubeconfig).expect("a path serializes");
+        let path = directory.path().join("mirrord-up.yaml");
+        std::fs::write(
+            &path,
+            format!(
+                "{common}
+services:
+  api:
+    run: {{ command: [echo] }}
+    config_patch:
+      kubeconfig: {kubeconfig}
+      kube_context: self-signed
+      {accept}
+"
+            ),
+        )
+        .expect("write the up file");
+        let key = EnvKey::Provided("key".to_owned());
+        let config = mirrord_up::load_up_config(&path, &key).expect("load the up file");
+
+        let resolved = mirrord_up::resolve_services(
+            config,
+            &path,
+            None,
+            &key,
+            false,
+            &WorkloadSource::Kubeconfig,
+            &Printer::new(OutputFormat::Text),
+        )
+        .await;
+
+        match resolved {
+            Ok(services) => {
+                assert!(found, "the lookup accepted a certificate it should reject");
+                assert_eq!(
+                    services[0].config.target.path,
+                    Some(Target::from_str("deployment/api").expect("a valid target path"))
+                );
+            }
+            // The certificate error only shows in the `Debug` form of the boxed connect error.
+            Err(error) if !found && format!("{error:?}").contains("InvalidCertificate") => {}
+            Err(error) => panic!("unexpected lookup failure: {error:?}"),
+        }
     }
 
     fn category(err: UpCliError) -> serde_json::Value {

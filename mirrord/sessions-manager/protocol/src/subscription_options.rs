@@ -93,9 +93,10 @@ pub enum InvalidSubscriptionOptions {
 pub struct IntproxySubscriptionOptions {
     /// Restricts the agents this registration may be paired with to those whose task matches.
     ///
-    /// Among several matching agents, a pairing takes the one with the lowest replica id. An
-    /// agent whose tags are unknown (its companion sent nothing to look them up by, or the lookup
-    /// failed) never matches.
+    /// A sessions-manager that routes across replicas pairs the registration with every matching
+    /// agent; otherwise, among several matching agents, a pairing takes the one with the lowest
+    /// replica id. An agent whose tags are unknown (its companion sent nothing to look them up by,
+    /// or the lookup failed) never matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_selector: Option<AgentSelector>,
 

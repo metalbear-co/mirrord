@@ -47,7 +47,7 @@ Each service is an entry under `services` in `mirrord-up.yaml`, keyed by its nam
 
 ### Traffic
 
-By default, Split and Mirror use the `baggage: .*mirrord-session={key}.*` header filter, and Replace takes all traffic, on every port your app listens on. You can change that by setting:
+By default, Split and Mirror use the `baggage: mirrord-session={key}` header filter, and Replace takes all traffic, on every port your app listens on. You can change that by setting:
 
 - an HTTP header filter (not in Replace), which applies to every intercepted port;
 - which of the ports detected on the target to intercept;

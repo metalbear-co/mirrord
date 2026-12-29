@@ -66,6 +66,24 @@ With a cloud API key, the Operator obtains its license from MetalBear's servers 
 
 File-based licenses (`.pem` certificates) are not supported for Team subscriptions — those are only valid for Enterprise licenses.
 
+### When the license backend is unreachable
+
+The Operator checks its license with MetalBear's servers, or with your [License Server](license-server.md), every hour. A check gets no answer when the connection fails, breaks off or times out, or when the server answers with a 5xx, 408 or 429 status. From Operator `3.245.0`, the Operator then keeps its license, checks again every minute, and keeps accepting sessions for:
+
+| License | Time without an answer |
+|---|---|
+| Enterprise | 24 hours |
+| Team and Free | 1 hour |
+
+The time counts from the first check that got no answer. During and after it:
+
+- **When the time runs out**, the Operator refuses new sessions from its next check, until a check gets an answer.
+- **If the license itself expires during this time**, the Operator refuses new sessions from the moment it expires.
+- **Sessions that are already connected keep running** until their connection closes, because the Operator checks the license when a connection opens. A session that reconnects after its connection drops is checked like a new one.
+- **A replica that restarts during this time**, with no license file to fall back on, refuses the new sessions it serves until a check gets an answer. Each Operator replica keeps its own license.
+- **An answer that refuses the license**, such as a revoked API key with no license key or file to fall back on, applies from the check that gets it.
+- **A license from a certificate file** is not checked with MetalBear's servers or your License Server, so their outages don't affect it.
+
 ## Telemetry
 
 Team and Free licenses require telemetry, which is used for seat tracking, subscription management, and monitoring Operator stability between releases. On the Enterprise plan, it's optional. See [What data does the mirrord Operator send to MetalBear cloud?](security.md#what-data-does-the-mirrord-operator-send-to-metalbear-cloud).

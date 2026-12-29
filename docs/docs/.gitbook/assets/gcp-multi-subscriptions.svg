@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 806" width="1200" height="806" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 930" width="1200" height="930" font-family="Inter, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">One queue ID matching two Pub/Sub subscriptions</title>
   <desc id="d">One queue ID uses envLike "^SUBSCRIPTION_", which matches SUBSCRIPTION_A=sub-a and SUBSCRIPTION_B=sub-b. Each subscription is split on its own. In stream A, Publishers A publish to topic-a, and forwarder A reads sub-a. Matched messages go to session-topic-A and session-sub-A, which mirrord 1 reads. Unmatched messages go to main-topic-A and main-sub-A, which the target app reads. Stream B works the same way with topic-b, sub-b, forwarder B, session-topic-B, session-sub-B, main-topic-B, and main-sub-B. The same mirrord 1 session gets the matched messages from both streams, and the same target app gets the unmatched messages from both.</desc>
   <defs>
@@ -37,7 +37,7 @@
       <path d="M2 3 L14 11.5 L26 3" fill="none" stroke="#232141" stroke-width="2" stroke-linejoin="round"/>
     </symbol>
   </defs>
-  <rect x="0" y="0" width="1200" height="806" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="930" fill="#ffffff"/>
 
   <!-- envLike note -->
   <text x="600" y="28" font-size="12.5" fill="#333344" text-anchor="middle">One queue ID: <tspan font-family="Menlo, Consolas, monospace">envLike: "^SUBSCRIPTION_"</tspan> matches two variables, and mirrord splits each subscription on its own</text>
@@ -81,7 +81,7 @@
   <rect x="30" y="550" width="240" height="56" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
   <text x="150" y="574" font-size="15" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">main-sub-A</text>
   <text x="150" y="594" font-size="12.5" fill="#333344" text-anchor="middle">temporary subscription</text>
-  <line x1="150" y1="606" x2="150" y2="722" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="150" y1="606" x2="150" y2="846" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
 
   <!-- Stream B: SUBSCRIPTION_B=sub-b -->
   <text x="630" y="50" font-size="15" font-weight="700" fill="#4a44b8" text-anchor="start">Stream B</text>
@@ -122,22 +122,23 @@
   <rect x="930" y="550" width="240" height="56" rx="12" fill="#ffffff" stroke="#756DF3" stroke-width="2" stroke-dasharray="8 6"/>
   <text x="1050" y="574" font-size="15" font-weight="700" font-family="Menlo, Consolas, monospace" fill="#232141" text-anchor="middle">main-sub-B</text>
   <text x="1050" y="594" font-size="12.5" fill="#333344" text-anchor="middle">temporary subscription</text>
-  <line x1="1050" y1="606" x2="1050" y2="722" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="1050" y1="606" x2="1050" y2="846" stroke="#232141" stroke-width="2.5" marker-end="url(#arrow)"/>
 
   <!-- One local session and one target app receive both streams -->
-  <rect x="330" y="638" width="540" height="56" rx="10" fill="#232141"/><rect x="338" y="646" width="524" height="40" rx="4" fill="#756DF3"/>
-  <path d="M330 694 H870 L886 708 H314 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="340" y1="699" x2="860" y2="699" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="584" y="702.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="310" y="708" width="580" height="5" rx="2.5" fill="#232141"/>
-  <use href="#mirrord" x="344" y="648" width="20" height="36"/>
-  <text x="600" y="662" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord 1</text>
-  <text x="600" y="682" font-size="12.5" fill="#ffffff" text-anchor="middle">local app, gets matched messages from both streams</text>
-  <rect x="30" y="726" width="1140" height="56" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
-  <text x="600" y="750" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Target app</text>
-  <text x="600" y="770" font-size="12.5" fill="#333344" text-anchor="middle">deployed consumer, reads main-sub-A and main-sub-B</text>
+  <rect x="440" y="638" width="320" height="180" rx="10" fill="#232141"/><rect x="448" y="646" width="304" height="164" rx="4" fill="#756DF3"/>
+  <path d="M440 818 H760 L776 832 H424 Z" fill="#ffffff" stroke="#232141" stroke-width="2" stroke-linejoin="round"/><line x1="450" y1="823" x2="750" y2="823" stroke="#232141" stroke-width="3" stroke-dasharray="6 3"/><rect x="584" y="826.5" width="32" height="3.5" rx="1.5" fill="#232141"/><rect x="420" y="832" width="360" height="5" rx="2.5" fill="#232141"/>
+  <use href="#mirrord" x="456" y="699.5" width="32" height="57"/>
+  <text x="624" y="712" font-size="16" font-weight="700" fill="#ffffff" text-anchor="middle">mirrord 1</text>
+  <text x="624" y="736" font-size="12.5" fill="#ffffff" text-anchor="middle">local app, gets matched</text>
+  <text x="624" y="754" font-size="12.5" fill="#ffffff" text-anchor="middle">messages from both streams</text>
+  <rect x="30" y="850" width="1140" height="56" rx="12" fill="#E4E3FD" stroke="#232141" stroke-width="2"/>
+  <text x="600" y="874" font-size="16" font-weight="700" fill="#232141" text-anchor="middle">Target app</text>
+  <text x="600" y="894" font-size="12.5" fill="#333344" text-anchor="middle">deployed consumer, reads main-sub-A and main-sub-B</text>
   <!-- Messages -->
   <use href="#envelope" x="248" y="138" width="28" height="20"/>
   <use href="#envelope" x="848" y="138" width="28" height="20"/>
   <!-- Kubernetes logos: what runs in the cluster -->
   <use href="#k8s" x="402" y="380" width="36" height="36"/>
   <use href="#k8s" x="1002" y="380" width="36" height="36"/>
-  <use href="#k8s" x="1152" y="764" width="36" height="36"/>
+  <use href="#k8s" x="1152" y="888" width="36" height="36"/>
 </svg>

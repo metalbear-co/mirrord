@@ -95,6 +95,22 @@ pub struct QueueSplitStatus {
     /// that does not report holds never sends the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_queues: Vec<QueueSplitHeldQueue>,
+    /// Queues of this split that receive nothing: the session's `split_queues` entry sets no
+    /// filter, and the split config gives the queue no `keyJqFilter` to fall back on. An
+    /// operator that does not report them never sends the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_filter_queues: Vec<QueueSplitNoFilterQueue>,
+}
+
+/// One queue of a split that has no filter, so no message reaches the session from it.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSplitNoFilterQueue {
+    /// Queue id from the user's mirrord config.
+    pub id: String,
+    /// Broker type, e.g. `SQS` or `Kafka`.
+    #[serde(rename = "type")]
+    pub queue_type: String,
 }
 
 /// One original queue the operator is not reading right now because a buffer it fills is

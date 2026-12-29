@@ -16,3 +16,6 @@ MIRRORD_BUNDLED_UI = { value = ".cargo/placeholders/ui", relative = true }
 MIRRORD_BUNDLED_MCP_CORPUS = { value = ".cargo/placeholders/empty", relative = true }
 # The ID of the embedded layers, which a file that Bazel generates gives the `standalone` CLI.
 MIRRORD_BUNDLED_LAYER_ID = "0"
+
+[registry]
+global-min-publish-age = "2 weeks"

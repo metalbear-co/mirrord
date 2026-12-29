@@ -41,6 +41,9 @@ pub struct CockroachdbBranchConfig {
 ///   operator looks for the `name` field from the branch DB config object. This option is useful
 ///   for users that run DB migrations themselves before starting the application.
 ///
+///   With `tables`, copies only the listed tables, with the rows their filters match. Requires
+///   operator 3.250.0 or later: an earlier one ignores `tables` and creates an empty database.
+///
 /// - Schema
 ///
 ///   Creates an empty database and copies schema of all tables via `SHOW CREATE ALL TABLES`.
@@ -49,6 +52,9 @@ pub struct CockroachdbBranchConfig {
 ///
 ///   Copies both schema and data of all tables. This option shall only be used
 ///   when the data volume of the source database is minimal.
+///
+/// A `tables` key without a schema names a table in the `public` schema, so a table outside it
+/// needs a schema-qualified key, such as `schema_a.orders`.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 pub enum CockroachdbBranchCopyConfig {

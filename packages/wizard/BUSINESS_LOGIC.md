@@ -48,8 +48,7 @@ Going back from the Mode step of another service drops it and returns to Export.
 const ALL_API_ROUTES = {
   isReturning: '/api/v1/is-returning',
   upModes: '/api/v1/up/modes', // { modes: ModeInfo[] }
-  upWorkloads: (namespace, mode) =>
-    '/api/v1/up/workloads?namespace=...&mode=...', // { workloads: string[] }
+  upWorkloads: (namespace, mode) => '/api/v1/up/workloads?namespace=...&mode=...', // { workloads: string[] }
   upPorts: (namespace, path) => '/api/v1/up/ports?namespace=...&path=...', // { ports: number[] }
   upRender: '/api/v1/up/render', // POST { services: PickedService[] } → { yaml } or 400 { error }
   contexts: '/api/v2/kube/contexts',

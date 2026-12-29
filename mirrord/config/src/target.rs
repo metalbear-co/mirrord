@@ -67,14 +67,14 @@ pub enum TargetFileConfig {
         path: Option<Target>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
-        /// Selects the task of a serverless target by the tags of its AWS Batch job: a mapping of
-        /// tag names to regexes, all of which the task's tags must match. Needs `operator: true`.
+        /// Selects the tasks of a serverless target by the tags of their AWS Batch jobs: a mapping
+        /// of tag names to regexes, all of which a task's tags must match. Needs `operator: true`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Enterprise))]
         tag_filter: Option<BTreeMap<String, String>>,
-        /// Selects the task of a serverless target with a jq program run on
-        /// `{"tags": {"<name>": "<value>", ...}}`, the tags of its AWS Batch job. The task matches
-        /// when the program outputs `true`. Needs `operator: true`.
+        /// Selects the tasks of a serverless target with a jq program run on
+        /// `{"tags": {"<name>": "<value>", ...}}`, the tags of each task's AWS Batch job. A task
+        /// matches when the program outputs `true`. Needs `operator: true`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("x-mirrord-plan" = crate::plan::Plan::Enterprise))]
         jq_filter: Option<String>,
@@ -274,14 +274,19 @@ pub struct TargetConfig {
 
     /// ### target.tag_filter {#target-tag_filter}
     ///
-    /// Selects the task a [serverless](#target-path) session attaches to by the tags of its AWS
-    /// Batch job: a mapping of tag names to regexes. A task matches when its job has every named
+    /// Selects the tasks a [serverless](#target-path) session attaches to by the tags of their AWS
+    /// Batch jobs: a mapping of tag names to regexes. A task matches when its job has every named
     /// tag, each with a value its regex matches.
     ///
-    /// mirrord waits for a matching task when none runs yet. Among several matching tasks, it
-    /// attaches to the one with the lowest replica id. The whole session stays on that task,
-    /// reconnects included: when the task ends, the session ends with it. A task whose tags the
-    /// operator could not read never matches.
+    /// mirrord waits for a matching task when none runs yet. The session then attaches to every
+    /// matching task, including tasks that start later, and ends when no matching task has been
+    /// connected to it for 60 seconds (the default). A task whose tags the operator could not
+    /// read never matches.
+    ///
+    /// With an operator before 3.244.0, or with the operator's Helm value
+    /// `operator.sessionsManagerMultiReplicaRouting: false`, the session attaches only to the
+    /// matching task with the lowest replica id and stays on it, reconnects included: when that
+    /// task ends, the session ends with it.
     ///
     /// ```json
     /// {
@@ -303,8 +308,8 @@ pub struct TargetConfig {
 
     /// ### target.jq_filter {#target-jq_filter}
     ///
-    /// Selects the task a [serverless](#target-path) session attaches to with a jq program, run
-    /// on the tags of the task's AWS Batch job, as `{"tags": {"<name>": "<value>", ...}}`. A task
+    /// Selects the tasks a [serverless](#target-path) session attaches to with a jq program, run
+    /// on the tags of each task's AWS Batch job, as `{"tags": {"<name>": "<value>", ...}}`. A task
     /// matches when the program outputs `true`.
     ///
     /// ```json

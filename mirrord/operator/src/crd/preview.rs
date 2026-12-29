@@ -60,6 +60,7 @@ use crate::sync::{AppReport, PrepareReport, SidecarState};
     printcolumn = r#"{"name":"Expires", "type":"string", "description":"When the session is scheduled to be cleaned up.", "jsonPath":".status.expiresAt", "priority":1}"#,
     printcolumn = r#"{"name":"Idle", "type":"date", "description":"When the session was scaled to zero.", "jsonPath":".status.idleSince", "priority":1}"#,
     printcolumn = r#"{"name":"Share Host", "type":"string", "description":"Host the preview is shared on.", "jsonPath":".status.shareHost"}"#,
+    printcolumn = r#"{"name":"Service Share Host", "type":"string", "description":"Per-service host the preview is shared on.", "jsonPath":".status.serviceShareHost", "priority":1}"#,
     printcolumn = r#"{"name":"Failure", "type":"string", "description":"Why the session failed.", "jsonPath":".status.failureMessage", "priority":1}"#,
     printcolumn = r#"{"name":"Age", "type":"date", "description":"Time since the resource was created.", "jsonPath":".metadata.creationTimestamp"}"#
 )]
@@ -161,12 +162,17 @@ pub struct PreviewSessionSpec {
 
     /// Share host of the session this one replaces.
     ///
-    /// `mirrord preview start` copies the replaced session's `status.shareHost` here when it
-    /// starts a new session for the same key and target (typically a new image), so the preview
-    /// link stays the same across pushes. The operator keeps this host only when it is one it
-    /// could have minted for this key under its own share domain. An absent (what older CLIs
-    /// send) or rejected host goes through the operator's normal host selection: a random
-    /// suffix by default, or the key-derived host with `shareIngress.stableSlugs`.
+    /// `mirrord preview start` and `mirrord preview up` copy the replaced session's
+    /// `status.shareHost` here when starting a new session for the same key and target (typically
+    /// a new image), so posted links stay the same across pushes. The operator honours this host
+    /// only when it is a global (`<key>`) or per-service (`<service>--<key>`) host it could have
+    /// minted for this service and key under its own share domain. A carried global host also
+    /// derives the paired per-service host (sharing its random suffix, and dropping only the
+    /// global host if another live session already holds it); a carried per-service host
+    /// preserves only that per-service host and never claims the key's global host. An absent
+    /// (what older CLIs send) or rejected host goes through normal minting:
+    /// `<service>--<key>-<random>` by default, or `<service>--<key>` with
+    /// `shareIngress.stableSlugs` (plus the global host on the key's first shareable session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_host: Option<String>,
 
@@ -185,13 +191,16 @@ pub struct PreviewSessionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncConfig>,
 
-    /// Who created the session, written by the operator's `previewsessions` route
-    /// (`operator.metalbear.co/v1alpha1`) from the request's identity, never from the body.
+    /// Who created the session, written from the request's identity: by the operator's
+    /// `previewsessions` route (`operator.metalbear.co/v1alpha1`), and for a session created
+    /// straight through the Kubernetes API, as older CLIs do, by the operator's admission webhook.
+    /// The webhook replaces the owner a request names, unless the caller may `create`
+    /// `mirrordclustersessions` cluster-wide (the operator, a multi-cluster primary or a cluster
+    /// admin): such a caller keeps the owner it names, on create and on update.
     ///
-    /// When the creator logged in through SSO, the operator checks the ConfigMaps and Secrets
-    /// the preview's pods use against this user's RBAC. Only this user may post the session's
-    /// secret mounts. Not set on sessions created straight through the Kubernetes API, as
-    /// older CLIs do.
+    /// The operator checks the target and the ConfigMaps and Secrets the preview's pods use
+    /// against this user's RBAC, and refuses a session without one. Only this user may post the
+    /// session's secret mounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<PreviewSessionOwner>,
 }
@@ -223,7 +232,8 @@ pub fn preview_sessions_route_path(path: &str) -> Option<String> {
     names_the_resource.then(|| format!("/apis/{PREVIEW_SESSIONS_ROUTE_GROUP_VERSION}/{rest}"))
 }
 
-/// The user a [`PreviewSession`] was created by, as the operator's preview session route saw it.
+/// The user a [`PreviewSession`] was created by, as the operator's preview session route or its
+/// admission webhook saw them.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSessionOwner {
@@ -234,17 +244,15 @@ pub struct PreviewSessionOwner {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
 
+    /// The extra attributes the API server authenticated the creator with, such as the scopes of
+    /// a scoped token. Access reviews about the creator carry them, so an authorizer that reads
+    /// them answers as it would for the creator's own requests.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Vec<String>>,
+
     /// How the creator proved who they are. `None` when the operator could not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<SessionAuthMethod>,
-}
-
-impl PreviewSessionOwner {
-    /// Whether the creator logged in through SSO, the only kind of owner whose mounted
-    /// ConfigMaps and Secrets the operator checks.
-    pub fn logged_in_through_sso(&self) -> bool {
-        self.auth_method == Some(SessionAuthMethod::Sso)
-    }
 }
 
 /// The user's versions of the target and the ConfigMaps and Secrets its pod uses.
@@ -613,16 +621,58 @@ pub struct PreviewSessionStatus {
     /// Public host at which this preview is reachable through `mirrord-share-ingress`.
     ///
     /// Minted by the operator as `<slug>.<shareDomain>` when the operator is configured with a
-    /// share domain, whatever the session's HTTP filter. A session with a custom filter also
-    /// routes requests that carry the `baggage: mirrord-session=<key>` header share-ingress
-    /// injects, so its own filter keeps working while the share link reaches the preview.
-    /// `None` when share-ingress is not configured, or when running against an older operator
-    /// that does not set this field. Operators before 3.198.0 mint no share host for sessions
-    /// with a custom HTTP filter.
+    /// share domain, whatever the session's HTTP filter. On the key's first shareable session this
+    /// holds the global host (`<key>.<shareDomain>` or `<key>-<random>.<shareDomain>`), so older
+    /// clients and `mirrord-share-ingress` instances keep routing the key-level link; on every
+    /// later session under that key it holds the same per-service host as
+    /// [`Self::service_share_host`]. A session with a custom filter also routes requests that
+    /// carry the `baggage: mirrord-session=<key>` header share-ingress injects, so its own filter
+    /// keeps working while the share link reaches the preview. `None` when share-ingress is not
+    /// configured, or when running against an older operator that does not set this field.
+    /// Operators before 3.198.0 mint no share host for sessions with a custom HTTP filter.
+    ///
+    /// For example, for key `pr-123` on `preview.example.com` with first session `web` and second
+    /// session `api`, depending on `shareIngress.stableSlugs`:
+    ///
+    /// - `stableSlugs: true`, first session (`web`): `pr-123.preview.example.com` (paired with
+    ///   `serviceShareHost` `web--pr-123.preview.example.com`).
+    /// - `stableSlugs: true`, second session (`api`): `api--pr-123.preview.example.com` (same as
+    ///   `serviceShareHost`).
+    /// - `stableSlugs: false`, first session (`web`): `pr-123-a1b2c3.preview.example.com` (paired
+    ///   with `serviceShareHost` `web--pr-123-a1b2c3.preview.example.com`, sharing the same
+    ///   6-character suffix).
+    /// - `stableSlugs: false`, second session (`api`): `api--pr-123-d4e5f6.preview.example.com`
+    ///   (same as `serviceShareHost`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_host: Option<String>,
 
-    /// Port that `mirrord-share-ingress` forwards `share_host` requests to, on the Service
+    /// Per-service public host at which this preview is reachable through `mirrord-share-ingress`.
+    ///
+    /// Minted as `<service>--<key>.<shareDomain>` (with `shareIngress.stableSlugs`) or
+    /// `<service>--<key>-<random>.<shareDomain>` whenever the operator mints a share host for the
+    /// session. On the key's first shareable session it pairs with the global host in
+    /// [`Self::share_host`] (sharing the same random suffix when `stableSlugs` is off); on later
+    /// sessions under that key both fields hold this per-service host. `None` when share-ingress
+    /// is not configured, for sessions that receive no share host, or on sessions stamped by an
+    /// operator that predates per-service hosts; callers reading the per-service URL fall back to
+    /// [`Self::share_host`].
+    ///
+    /// For example, for key `pr-123` on `preview.example.com` with first session `web` and second
+    /// session `api`, depending on `shareIngress.stableSlugs`:
+    ///
+    /// - `stableSlugs: true`, first session (`web`): `web--pr-123.preview.example.com` (paired
+    ///   with `shareHost` `pr-123.preview.example.com`).
+    /// - `stableSlugs: true`, second session (`api`): `api--pr-123.preview.example.com` (same as
+    ///   `shareHost`).
+    /// - `stableSlugs: false`, first session (`web`): `web--pr-123-a1b2c3.preview.example.com`
+    ///   (paired with `shareHost` `pr-123-a1b2c3.preview.example.com`, sharing the same
+    ///   6-character suffix).
+    /// - `stableSlugs: false`, second session (`api`): `api--pr-123-d4e5f6.preview.example.com`
+    ///   (same as `shareHost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_share_host: Option<String>,
+
+    /// Port that `mirrord-share-ingress` forwards share-link requests to, on the Service
     /// named after the target workload.
     ///
     /// The session steals on container ports, which the Service may expose under different
@@ -633,6 +683,18 @@ pub struct PreviewSessionStatus {
     /// running against an older operator that does not set this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_port: Option<u16>,
+
+    /// Whether `mirrord-share-ingress` sends `share_host` requests to the operator, which injects
+    /// them into the preview, instead of to the Service named after the target workload, where the
+    /// preview has to steal them.
+    ///
+    /// The operator writes it with the phase that makes the preview reachable, so share-ingress
+    /// never routes to a preview whose path it doesn't know. It is `false` while a `mirrord exec`
+    /// session pauses the preview, because the link then has to reach that session through the
+    /// Service. `None` also means the Service, as with an older operator that does not set this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_via_operator: Option<bool>,
 
     /// Timestamp of when the session last entered the `Idle` phase.
     ///
@@ -660,6 +722,50 @@ pub struct PreviewSessionStatus {
     /// does not set this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync: Option<PreviewSyncStatus>,
+}
+
+impl PreviewSessionStatus {
+    /// Host for this session's preview URL: [`Self::service_share_host`] when minted, falling back
+    /// to [`Self::share_host`] for sessions without `service_share_host`.
+    ///
+    /// For example, for key `pr-123` on `preview.example.com` with first session `web` and second
+    /// session `api`:
+    ///
+    /// - First session (`web`, `share_host` is `pr-123.preview.example.com`, `service_share_host`
+    ///   is `web--pr-123.preview.example.com`): returns `Some("web--pr-123.preview.example.com")`
+    ///   (or `Some("web--pr-123-a1b2c3.preview.example.com")` when `shareIngress.stableSlugs` is
+    ///   `false`).
+    /// - Second session (`api`, both fields are `api--pr-123.preview.example.com`): returns
+    ///   `Some("api--pr-123.preview.example.com")`.
+    /// - Older operator (`share_host` is `pr-123-a1b2c3.preview.example.com`, `service_share_host`
+    ///   is `None`): returns `Some("pr-123-a1b2c3.preview.example.com")`.
+    /// - Share-ingress disabled (both fields are `None`): returns `None`.
+    pub fn primary_share_host(&self) -> Option<&str> {
+        self.service_share_host
+            .as_deref()
+            .or(self.share_host.as_deref())
+    }
+
+    /// Key-level global share host when this session holds it alongside a distinct
+    /// [`Self::service_share_host`].
+    ///
+    /// For example, for key `pr-123` on `preview.example.com` with first session `web` and second
+    /// session `api`:
+    ///
+    /// - First session (`web`, `share_host` is `pr-123.preview.example.com`, `service_share_host`
+    ///   is `web--pr-123.preview.example.com`): returns `Some("pr-123.preview.example.com")` (or
+    ///   `Some("pr-123-a1b2c3.preview.example.com")` when `shareIngress.stableSlugs` is `false`).
+    /// - Second session (`api`, both fields are `api--pr-123.preview.example.com`): returns
+    ///   `None`.
+    /// - Older operator (`service_share_host` is `None`): returns `None`, because
+    ///   [`Self::primary_share_host`] already returns the sole host.
+    pub fn global_share_host(&self) -> Option<&str> {
+        self.share_host.as_deref().filter(|global| {
+            self.service_share_host
+                .as_deref()
+                .is_some_and(|service| service != *global)
+        })
+    }
 }
 
 /// The state of code sync in a preview session.
@@ -872,7 +978,13 @@ pub struct PreviewStatusUpdate {
     pub share_host: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_share_host: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub share_port: Option<u16>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_via_operator: Option<bool>,
 
     /// Double `Option` so the merge patch can distinguish "leave unchanged" (outer `None`,
     /// skipped) from "clear the field" (`Some(None)`, serialized as an explicit `null`).
@@ -1040,6 +1152,9 @@ impl PreviewIncomingConfig {
         }
     }
 
+    /// The filter for operators that need a local session's documented filter to be this same text
+    /// to pause the preview for it. For newer ones the CLI sets a filter that keeps longer keys
+    /// out, see [`MirrordOperatorCrd::pauses_preview_by_key`](super::MirrordOperatorCrd).
     fn default_http_filter(key: &str) -> HttpFilterConfig {
         HttpFilterConfig {
             header_filter: Some(format!("^baggage: .*mirrord-session={key}.*$")),
@@ -1097,21 +1212,8 @@ mod tests {
             );
         let spec: PreviewSessionSpec = serde_json::from_value(stamped).unwrap();
         let owner = spec.owner.expect("the stamped owner parses");
-        assert!(owner.logged_in_through_sso());
+        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Sso));
         assert_eq!(owner.groups, vec!["developers".to_owned()]);
-    }
-
-    /// An auth method a newer operator writes reads as unknown, never as SSO, so the access check
-    /// never runs on a guess.
-    #[test]
-    fn an_unknown_auth_method_is_not_sso() {
-        let owner: PreviewSessionOwner = serde_json::from_value(serde_json::json!({
-            "username": "dev@example.com",
-            "authMethod": "workload-identity",
-        }))
-        .unwrap();
-        assert_eq!(owner.auth_method, Some(SessionAuthMethod::Unknown));
-        assert!(owner.logged_in_through_sso().not());
     }
 
     /// The operator writes the status with a merge patch, which keeps a field that the patch
@@ -1486,6 +1588,133 @@ mod tests {
         })
         .expect("status update should serialize");
         assert_eq!(cleared, json!({ "idleSince": null }));
+    }
+
+    /// Sessions stored without `serviceShareHost` must keep deserializing with
+    /// `service_share_host == None` and re-serialize without adding the field, while statuses with
+    /// both hosts round-trip in camelCase.
+    #[test]
+    fn service_share_host_wire_compatibility() {
+        let legacy = json!({
+            "phase": "Ready",
+            "startedAt": "2026-10-30T00:00:00.000000Z",
+            "shareHost": "pr-123-abc123.preview.example.com",
+        });
+        let legacy_status: PreviewSessionStatus =
+            serde_json::from_value(legacy.clone()).expect("legacy status should deserialize");
+
+        assert_eq!(
+            legacy_status.share_host.as_deref(),
+            Some("pr-123-abc123.preview.example.com")
+        );
+        assert_eq!(legacy_status.service_share_host, None);
+        assert_eq!(
+            serde_json::to_value(&legacy_status).expect("legacy status should serialize"),
+            legacy
+        );
+
+        let paired = json!({
+            "phase": "Ready",
+            "startedAt": "2026-10-30T00:00:00.000000Z",
+            "shareHost": "pr-123-abc123.preview.example.com",
+            "serviceShareHost": "web--pr-123-abc123.preview.example.com",
+        });
+        let paired_status: PreviewSessionStatus =
+            serde_json::from_value(paired.clone()).expect("paired status should deserialize");
+
+        assert_eq!(
+            paired_status.share_host.as_deref(),
+            Some("pr-123-abc123.preview.example.com")
+        );
+        assert_eq!(
+            paired_status.service_share_host.as_deref(),
+            Some("web--pr-123-abc123.preview.example.com")
+        );
+        assert_eq!(
+            serde_json::to_value(&paired_status).expect("paired status should serialize"),
+            paired
+        );
+    }
+
+    /// `primary_share_host` prefers `service_share_host` and falls back to `share_host` for
+    /// sessions without `service_share_host`; `global_share_host` returns `share_host` only when
+    /// it differs from a present `service_share_host`.
+    #[test]
+    fn preview_session_status_share_host_accessors() {
+        let make = |share_host: Option<&str>, service_share_host: Option<&str>| {
+            let mut status: PreviewSessionStatus = serde_json::from_value(json!({
+                "phase": "Ready",
+                "startedAt": "2026-10-30T00:00:00.000000Z",
+            }))
+            .expect("base status should deserialize");
+            status.share_host = share_host.map(ToOwned::to_owned);
+            status.service_share_host = service_share_host.map(ToOwned::to_owned);
+            status
+        };
+
+        let none = make(None, None);
+        assert_eq!(none.primary_share_host(), None);
+        assert_eq!(none.global_share_host(), None);
+
+        let without_service = make(Some("pr-123-abc123.preview.example.com"), None);
+        assert_eq!(
+            without_service.primary_share_host(),
+            Some("pr-123-abc123.preview.example.com")
+        );
+        assert_eq!(without_service.global_share_host(), None);
+
+        let service_only = make(None, Some("web--pr-123.preview.example.com"));
+        assert_eq!(
+            service_only.primary_share_host(),
+            Some("web--pr-123.preview.example.com")
+        );
+        assert_eq!(service_only.global_share_host(), None);
+
+        let later_service = make(
+            Some("api--pr-123.preview.example.com"),
+            Some("api--pr-123.preview.example.com"),
+        );
+        assert_eq!(
+            later_service.primary_share_host(),
+            Some("api--pr-123.preview.example.com")
+        );
+        assert_eq!(later_service.global_share_host(), None);
+
+        let first_service = make(
+            Some("pr-123.preview.example.com"),
+            Some("web--pr-123.preview.example.com"),
+        );
+        assert_eq!(
+            first_service.primary_share_host(),
+            Some("web--pr-123.preview.example.com")
+        );
+        assert_eq!(
+            first_service.global_share_host(),
+            Some("pr-123.preview.example.com")
+        );
+    }
+
+    /// Merge patches must omit `serviceShareHost` when unset so subsequent status updates never
+    /// overwrite an already-stamped host, and serialize it in camelCase when set.
+    #[test]
+    fn service_share_host_status_update_merge_patch() {
+        let omitted = serde_json::to_value(PreviewStatusUpdate::default())
+            .expect("empty status update should serialize");
+        assert_eq!(omitted.get("serviceShareHost"), None);
+
+        let stamped = serde_json::to_value(PreviewStatusUpdate {
+            share_host: Some("pr-123.preview.example.com".to_owned()),
+            service_share_host: Some("web--pr-123.preview.example.com".to_owned()),
+            ..Default::default()
+        })
+        .expect("stamped status update should serialize");
+        assert_eq!(
+            stamped,
+            json!({
+                "shareHost": "pr-123.preview.example.com",
+                "serviceShareHost": "web--pr-123.preview.example.com",
+            })
+        );
     }
 }
 

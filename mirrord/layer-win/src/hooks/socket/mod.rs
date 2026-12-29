@@ -34,9 +34,7 @@ use mirrord_layer_lib::{
                 utils::{ManagedAddrInfoAny, WindowsAddrInfo},
             },
         },
-        get_connected_addresses,
-        hostname::remote_hostname_string,
-        is_socket_managed,
+        get_connected_addresses, is_socket_managed,
         ops::{ConnectResult, get_last_error, send_to, socket},
         sockets::{SocketDescriptor, socket_kind_from_type},
     },
@@ -68,7 +66,10 @@ use winapi::{
 use windows_strings::{PCSTR, PCWSTR};
 
 use self::{
-    hostname::{NameTooLong, handle_hostname_ansi, handle_hostname_unicode, is_remote_hostname},
+    hostname::{
+        NameTooLong, handle_hostname_ansi, handle_hostname_unicode, is_remote_hostname,
+        remote_hostname_if_enabled,
+    },
     ops::{
         CONNECTEX_ORIGINAL, WSABufferData, get_connectex_original, hook_connectex_extension,
         log_connection_result,
@@ -622,12 +623,9 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
         return listen_result;
     }
 
-    // Check if incoming traffic is enabled
-    if matches!(
-        setup().incoming_config().mode,
-        mirrord_config::feature::network::incoming::IncomingMode::Off
-    ) {
-        tracing::debug!("listen_detour -> incoming traffic is disabled");
+    // Pass `listen` through when the application's listeners don't subscribe
+    if setup().subscribes_listeners().not() {
+        tracing::debug!("listen_detour -> listeners don't subscribe");
         return listen_result;
     }
 
@@ -637,12 +635,7 @@ unsafe extern "system" fn listen_detour(s: SOCKET, backlog: INT) -> INT {
     }
 
     // Register with the agent for incoming traffic (like Unix layer PortSubscribe)
-    let mapped_port = setup()
-        .incoming_config()
-        .port_mapping
-        .get_by_left(&bound_state.requested_address.port())
-        .copied()
-        .unwrap_or_else(|| bound_state.requested_address.port());
+    let mapped_port = setup().remote_incoming_port(bound_state.requested_address.port());
 
     // Make the request to the agent
     match make_proxy_request_with_response(PortSubscribe {
@@ -1524,7 +1517,7 @@ unsafe extern "system" fn gethostname_detour(name: *mut i8, namelen: INT) -> INT
             name,
             namelen_ptr,
             || original(name, namelen),
-            || remote_hostname_string(true),
+            remote_hostname_if_enabled,
             "gethostname",
             // If no error occurs, gethostname returns zero. Otherwise, it returns SOCKET_ERROR
             //  and a specific error code can be retrieved by calling WSAGetLastError.
@@ -1560,7 +1553,7 @@ unsafe extern "system" fn get_computer_name_w_detour(lpBuffer: *mut u16, nSize: 
             lpBuffer,
             nSize,
             || original(lpBuffer, nSize),
-            || remote_hostname_string(true),
+            remote_hostname_if_enabled,
             "GetComputerNameW",
             // .NET's Environment.MachineName passes a fixed 16-wchar buffer and throws on FALSE,
             // so truncate the (longer) pod hostname to fit instead of failing.
@@ -1643,7 +1636,7 @@ unsafe extern "system" fn gethostbyname_detour(name: *const i8) -> *mut HOSTENT 
     tracing::debug!("gethostbyname: resolving hostname: {}", hostname_cstr);
 
     // Check if this is our remote hostname
-    if is_remote_hostname(hostname_cstr.to_owned()) {
+    if is_remote_hostname(hostname_cstr) {
         tracing::debug!(
             "gethostbyname: intercepting resolution for our hostname: {}",
             hostname_cstr
@@ -2337,8 +2330,8 @@ pub fn initialize_hooks(guard: &mut DetourGuard<'static>, setup: &LayerSetup) ->
             WSA_IOCTL_ORIGINAL
         )?;
 
-        // Incoming connection hooks (if incoming mode is not Off)
-        if network_config.requires_incoming_hooks() {
+        // Incoming connection hooks (if incoming mode is not Off, or the session is shared)
+        if setup.subscribes_listeners() {
             tracing::info!("Enabling incoming connection hooks");
 
             apply_hook!(
