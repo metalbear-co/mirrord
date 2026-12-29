@@ -1219,7 +1219,7 @@ impl core::fmt::Display for SessionCommand {
 /// id behind an `mc-` or `mc-copy-` prefix. Both forms are taken, so an id read off `mirrord
 /// operator status` addresses the session whichever of the two the operator reports. Hex digits
 /// never spell the prefix, so a bare id can never be mistaken for a stored name.
-fn hex_id(raw: &str) -> Result<u64, String> {
+pub(crate) fn hex_id(raw: &str) -> Result<u64, String> {
     let id = raw
         .strip_prefix("mc-copy-")
         .or_else(|| raw.strip_prefix("mc-"))
