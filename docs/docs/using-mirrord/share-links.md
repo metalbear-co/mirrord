@@ -92,7 +92,7 @@ In `steal` mode, a shared session without an `http_filter` doesn't steal the who
 
 The link forwards to one port of the target, named in the message under the link, and your application must listen on it.
 
-By default, mirrord opens the declared container port behind port `80` of the target's Service, or behind its first port when it has no port `80`. List ports in `feature.network.incoming.ports` to pick another, and use `feature.network.incoming.port_mapping` (`[local, remote]`) when your application listens on a different local port. Here, the link targets port `8080` while the local application listens on `3000`:
+By default, mirrord picks from the target container's declared ports that aren't in `feature.network.incoming.ignore_ports`: the one behind Service port `80`, or else behind the Service's first port that leads to one. List ports in `feature.network.incoming.ports` to pick another, and use `feature.network.incoming.port_mapping` (`[local, remote]`) when your application listens on a different local port. Here, the link targets port `8080` while the local application listens on `3000`:
 
 ```json
 {
