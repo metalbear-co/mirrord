@@ -16,7 +16,7 @@ use mirrord_intproxy::agent_conn::AgentConnectInfo;
 use mirrord_kube::api::kubernetes::AgentKubernetesConnectInfo;
 use mirrord_operator::{
     client::{
-        OperatorApi, OperatorSession, PreparedClientCert,
+        OperatorApi, OperatorSession,
         error::{OperatorApiError, OperatorOperation},
     },
     types::{RECONNECT_NOT_POSSIBLE_CODE, RECONNECT_NOT_POSSIBLE_REASON},
@@ -93,6 +93,7 @@ pub(crate) struct OperatorConnector {
     pub(crate) session: Box<OperatorSession>,
     pub(crate) first_conn: Option<Box<OperatorConnection>>,
     pub(crate) failed: bool,
+    pub(crate) supports_startup_error: bool,
 }
 
 impl OperatorConnector {

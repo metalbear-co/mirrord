@@ -45,7 +45,6 @@ use mirrord_kube::api::kubernetes::KubernetesAPI;
 use mirrord_operator::client::{NoClientCert, OperatorAccess, OperatorApi};
 use mirrord_progress::NullProgress;
 use mirrord_protocol::{ClientMessage, DaemonMessage, LogLevel, LogMessage};
-use mirrord_protocol_api::client::MirrordClient;
 use mirrord_session_monitor_protocol::SessionInfo;
 #[cfg(not(target_os = "windows"))]
 use nix::sys::resource::{Resource, setrlimit};
@@ -581,6 +580,7 @@ pub(crate) async fn proxy2(
         Arc::downgrade(&chaos_reporter),
         local_session_id.clone(),
         needs_db_portforwards,
+        shutdown_handler.token.clone(),
     )
     .await;
 
@@ -629,6 +629,7 @@ pub(crate) async fn proxy2(
                 session: operator_session,
                 first_conn: None,
                 failed: false,
+                supports_startup_error: false,
             })
         }
         AgentConnectInfo::DirectKubernetes(info) => {
@@ -646,7 +647,7 @@ pub(crate) async fn proxy2(
 
     let intproxy = mirrord_intproxy_2::Intproxy::new(mirrord_client, listener).await?;
 
-    intproxy.run(CancellationToken::new()).await?;
+    intproxy.run(shutdown_handler.token.clone()).await?;
 
     // FIXME(intproxy2)
     // let res = IntProxy::new_with_connection(

@@ -30,11 +30,8 @@ use mirrord_debug_hold::env::dotnet_ports;
 use mirrord_intproxy::agent_conn::AgentConnectInfo;
 #[cfg(windows)]
 use mirrord_layer_lib::process::windows::execution::MIRRORD_LAYER_FILE_ENV;
-use mirrord_operator::{
-    client::{
-        OperatorSession, SessionShareReadError, SessionShareReader, SessionStartupErrorReader,
-    },
-    crd::NewOperatorFeature,
+use mirrord_operator::client::{
+    OperatorSession, SessionShareReadError, SessionShareReader, SessionStartupErrorReader,
 };
 use mirrord_progress::{
     IdeAction, IdeMessage, LineMode, NotificationLevel, Progress, ProgressTracker,
@@ -297,13 +294,8 @@ async fn connect_client(
     // `config.target`, so `is_targetless` names exactly those sessions.
     let reader = if let AgentConnector::Operator(operator) = &connector
         && config.target.is_targetless().not()
-        && operator
-            .api
-            .operator()
-            .spec
-            .supported_features()
-            .contains(&NewOperatorFeature::SessionStartupError)
-        && let Some(reader) = SessionStartupErrorReader::new(&operator.api, &operator.session)
+        && operator.supports_startup_error
+        && let Some(reader) = SessionStartupErrorReader::new(&operator.client, &operator.session)
     {
         reader
     } else {

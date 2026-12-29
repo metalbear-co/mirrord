@@ -470,11 +470,11 @@ impl SessionStartupErrorReader {
     ///
     /// Don't build one for a targetless session. Such a session has a namespace, but the operator
     /// serves its view only on the cluster-wide route, so every read would get a 404.
-    pub fn new(api: &OperatorApi<PreparedClientCert>, session: &OperatorSession) -> Option<Self> {
+    pub fn new(client: &Client, session: &OperatorSession) -> Option<Self> {
         let namespace = session.namespace.as_deref()?;
 
         Some(Self {
-            api: Api::namespaced(api.client().clone(), namespace),
+            api: Api::namespaced(client.clone(), namespace),
             name: session.id.to_string(),
         })
     }

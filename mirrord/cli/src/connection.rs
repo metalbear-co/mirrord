@@ -474,6 +474,11 @@ where
             "Failed to remember operator availability for future mirrord sessions: {error}"
         ));
     }
+    let supports_startup_error = api
+        .operator()
+        .spec
+        .supported_features()
+        .contains(&NewOperatorFeature::SessionStartupError);
 
     Ok(Some(ConnectData {
         connect_info: AgentConnectInfo::Operator(session.clone()),
@@ -482,6 +487,7 @@ where
             session,
             first_conn: Some(Box::new(conn)),
             failed: false,
+            supports_startup_error,
         }),
         api_version,
         target_container_ports,

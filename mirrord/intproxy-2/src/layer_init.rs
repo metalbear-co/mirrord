@@ -216,19 +216,17 @@ impl LayerInitializer {
                         match layer {
                             Ok(Some(new_layer)) => {
                                 tracing::info!(?new_layer, "new layer connected");
-                                tokio::spawn(async move {
-                                    match new_layer_conn(new_layer, client, cancel_child).await {
-                                        Ok(()) => {
-                                            tracing::info!(?id, ?layer_address, "layer exited");
-                                            connected_layer_pids.lock().unwrap().remove(&id).expect("did not have entry for connected layer");
-                                        },
-                                        Err(err) => {
-                                            tracing::error!(?err, "error while reading from layer");
-                                            // TODO(intproxy2) check the type of error and if it implies
-                                            // the process is dead, remove pid from list.
-                                        },
-                                    }
-                                });
+                                match new_layer_conn(new_layer, client).await {
+                                    Ok(()) => {
+                                        tracing::info!(?id, ?layer_address, "layer exited");
+                                        connected_layer_pids.lock().unwrap().remove(&id).expect("did not have entry for connected layer");
+                                    },
+                                    Err(err) => {
+                                        tracing::error!(?err, "error while reading from layer");
+                                        // TODO(intproxy2) check the type of error and if it implies
+                                        // the process is dead, remove pid from list.
+                                    },
+                                };
                             },
                             Ok(None) => {}
                             Err(err) => {
@@ -244,6 +242,7 @@ impl LayerInitializer {
 
 impl Drop for LayerInitializer {
     fn drop(&mut self) {
+        // FIXME(intproxy2) panic in drop
         let processes = self.connected_layer_pids.lock().unwrap();
         if let Err(err) = terminate_processes(processes.values().cloned()) {
             tracing::error!(?err, "failed to terminate layer processes");

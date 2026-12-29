@@ -2,7 +2,6 @@ use futures::TryStreamExt;
 use mirrord_intproxy_protocol::{LayerToProxyMessage, ProxyToLayerMessage, codec::CodecError};
 use mirrord_protocol::{FileRequest, FileResponse};
 use mirrord_protocol_api::client::{ClientError, MirrordClient};
-use tokio_util::sync::CancellationToken;
 use tracing::Level;
 
 use crate::{api_ext::ClientResultExt, layer_init::LayerInfo};
@@ -20,12 +19,8 @@ pub enum LayerConnError {
     InvalidMessage(LayerToProxyMessage),
 }
 
-#[tracing::instrument(level = Level::TRACE, skip(cancel))]
-pub async fn new_layer_conn(
-    layer: LayerInfo,
-    client: MirrordClient,
-    cancel: CancellationToken,
-) -> Result<(), LayerConnError> {
+#[tracing::instrument(level = Level::TRACE)]
+pub async fn new_layer_conn(layer: LayerInfo, client: MirrordClient) -> Result<(), LayerConnError> {
     let LayerInfo {
         stream,
         id: _,
@@ -39,21 +34,16 @@ pub async fn new_layer_conn(
     >(stream);
 
     loop {
-        tokio::select! {
-            () = cancel.cancelled() => {
+        match rx.try_next().await {
+            Ok(Some(msg)) => tx
+                .send(handle_request(msg, &client).await?)
+                .await
+                .expect("TODO(intproxy2)"),
+            Ok(None) => {
                 break Ok(());
             }
-
-            msg = rx.try_next() => {
-                match msg {
-                    Ok(Some(msg)) => tx.send(handle_request(msg, &client).await?).await.expect("TODO(intproxy2)"),
-                    Ok(None) => {
-                        break Ok(());
-                    }
-                    Err(err) => {
-                        return Err(err.into());
-                    },
-                }
+            Err(err) => {
+                return Err(err.into());
             }
         }
     }
