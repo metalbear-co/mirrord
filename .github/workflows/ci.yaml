@@ -152,8 +152,9 @@ jobs:
   # with the crates of this PR merged into `main`, the commit the other jobs build, so a PR that
   # doesn't contain a change that already merged isn't judged without it. It runs through
   # `check-mirrord-compat.yaml` in the operator repo, whose logs are private, since compiler errors
-  # quote the operator's code. That workflow checks the operator branch named like the branch of this
-  # PR when there is one, and `main` otherwise.
+  # quote the operator's code. That workflow checks the operator PR that an `Operator PR:` line in this
+  # PR's description links, or else the operator branch named like the branch of this PR, or else
+  # `main`.
   #
   # The operator branch merges after this PR, so while it is open, operator `main` doesn't compile
   # with mirrord `main`, and other PRs fail this check. They can add the `skip-operator-check` label
@@ -208,7 +209,8 @@ jobs:
           workflow_inputs: |
             {
               "mirrord_commit": "${{ github.sha }}",
-              "mirrord_branch": ${{ toJSON(github.head_ref) }}
+              "mirrord_branch": ${{ toJSON(github.head_ref) }},
+              "mirrord_pr": "${{ github.event.pull_request.number }}"
             }
           workflow_timeout_seconds: 600
           workflow_job_steps_retry_seconds: 30
@@ -258,6 +260,8 @@ jobs:
           echo "::error::The operator check failed: $RUN_URL." \
             "If the operator doesn't compile with this PR merged into main, push an operator branch" \
             "named like this PR's branch that fixes it, and re-run the failed jobs." \
+            "If the fix is in an operator PR whose branch has another name, such as that of a PR this one is" \
+            "stacked on, link it with a line like 'Operator PR: metalbear-co/operator#123' in the description first." \
             "If operator main is already broken by an earlier mirrord PR, add the skip-operator-check label" \
             "and re-run the failed jobs instead."
 
