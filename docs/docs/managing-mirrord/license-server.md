@@ -175,7 +175,7 @@ The Operator pod will wait until the secret exists and start automatically once 
 
 When you renew your license or change its number of seats, you get a new license file. The license server reads the file only when it starts, so restart it after you replace the file:
 
-1. Put the new file in `license.file.data`, or in the secret that you use instead, and run `helm upgrade` if you changed `values.yaml`.
+1. Put the new file in `license.file.data`, or in the cluster secret or Google secret that holds it, and run `helm upgrade` if you changed `values.yaml`.
 2. Restart the license server:
 
    ```bash
@@ -189,7 +189,7 @@ With mirrord-operator-license-server Helm chart version **3.253.0** or later, th
 * The seats in use stay in use until the next billing date. A new license with a new start date begins a new billing month on that date.
 * Operators that still have the old license keep reporting usage.
 
-Upgrade the license server to that version before you replace the license, and let the operators report to it first. Seats from before the upgrade are counted only after an operator reports with the old license.
+Upgrade the license server to that version before you replace the license, and wait until the operators have reported to it. Otherwise the new license starts with no seats in use.
 
 ## Getting a Utilisation Report from the License Server
 
