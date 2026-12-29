@@ -7,7 +7,9 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::{Connection, USER_AGENT, cluster, context_flag, error::OperatorInstallError};
+use super::{
+    Connection, USER_AGENT, cluster, context_flag, error::OperatorInstallError, http_client,
+};
 use crate::{
     config::OperatorSignupArgs,
     data::{AuthStore, SignupApiKey},
@@ -56,10 +58,7 @@ pub(crate) async fn operator_signup(args: OperatorSignupArgs) -> Result<(), Oper
         },
     };
 
-    let http = reqwest::Client::builder()
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(OperatorInstallError::HttpClient)?;
+    let http = http_client()?;
     let agent = AiAgent::detect().map(<&str>::from).unwrap_or(USER_AGENT);
     let Trial {
         api_key,

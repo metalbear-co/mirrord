@@ -777,6 +777,13 @@ pub struct SessionShare {
     /// The port of the target that the link opens. The local application listens on it, or on
     /// the local port that `feature.network.incoming.port_mapping` maps it to.
     pub entry_port: u16,
+    /// Whether requests to the link go through the operator
+    /// ([`NewOperatorFeature::LocalShareViaOperator`]), so that they never reach the target. The
+    /// CLI tells the user what visitors get while the application isn't listening, and only the
+    /// operator knows which path it picked. Absent from older operators, whose links go through
+    /// the target's Service.
+    #[serde(default)]
+    pub via_operator: bool,
 }
 
 /// Why the operator couldn't start or connect to an agent for a session, as it serves it to the
@@ -1273,6 +1280,28 @@ pub enum NewOperatorFeature {
     /// the preview's pod runs on the Default cluster only.
     PreviewCodeSyncReplicas,
 
+    /// Share links through the operator.
+    ///
+    /// The operator records on each link whether share-ingress sends its requests to the operator
+    /// or to the target's Service. It injects a request it gets into the shared session as a
+    /// stolen HTTP request, on the intproxy's connection, which carries
+    /// [`SHARE_SINK_HEADER`](crate::types::SHARE_SINK_HEADER). The intproxy passes it to the
+    /// application's listener in every incoming mode, so sessions in `mirror` and `off` mode can
+    /// be shared too, and visitors of such a link never reach the target.
+    ///
+    /// The client says which of the two paths its link accepts with
+    /// [`LocalShareRequest::delivery`](crate::share::LocalShareRequest::delivery), because the
+    /// installed share-ingress can be too old to send requests to the operator. The link of a
+    /// session that steals then goes through the Service, and the operator refuses a session that
+    /// doesn't steal. The operator reports the path of a session's link in
+    /// [`SessionShare::via_operator`], and the path of a preview's link in
+    /// [`PreviewSessionStatus::share_via_operator`](preview::PreviewSessionStatus::share_via_operator).
+    ///
+    /// Without this feature, every link goes through the target's Service, where only a session
+    /// that steals the requests answers them, so the CLI refuses to share a session in `mirror`
+    /// or `off` mode.
+    LocalShareViaOperator,
+
     /// This multi-cluster primary takes `feature.kafka_branch` in a multi-cluster session: it
     /// sends the `kafka_branch` connect param to the Default cluster only, which creates the
     /// session key's branch broker and hands its address to the local application, whose outgoing
@@ -1294,6 +1323,14 @@ pub enum NewOperatorFeature {
     /// that cluster and the Default one advertise it.
     MultiClusterKafkaBranchRelay,
 
+    /// Runs a preview itself, as its home cluster and not as one of its replicas, while the branch
+    /// databases are on another cluster of a multi-cluster setup: the preview's pod reaches them
+    /// through a sidecar and the primary, with the connection env that the primary resolved. The
+    /// primary reads this on the home cluster's operator, and refuses the preview without it: an
+    /// operator that is too old would look for the branches on its own cluster. Replicas have
+    /// their branches on another cluster without this.
+    MultiClusterPreviewBranches,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1308,7 +1345,7 @@ impl NewOperatorFeature {
     /// their display name.
     pub fn feature_config_key(self) -> Option<&'static str> {
         match self {
-            Self::LocalShare => Some("share"),
+            Self::LocalShare | Self::LocalShareViaOperator => Some("share"),
             Self::CopyTarget
             | Self::CopyTargetExcludeContainers
             | Self::CopyTargetFilterIsolation => Some("feature.copy_target"),
@@ -1382,7 +1419,8 @@ impl NewOperatorFeature {
             | Self::MultiClusterQueueSplitRole
             | Self::MultiClusterKafkaBranching
             | Self::MultiClusterLabelTarget
-            | Self::MultiClusterKafkaBranchRelay => Some("multi_cluster"),
+            | Self::MultiClusterKafkaBranchRelay
+            | Self::MultiClusterPreviewBranches => Some("multi_cluster"),
             Self::ProxyApi
             | Self::SessionManagement
             | Self::LayerReconnect
@@ -1407,6 +1445,7 @@ impl Display for NewOperatorFeature {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let name = match self {
             NewOperatorFeature::LocalShare => "share links",
+            NewOperatorFeature::LocalShareViaOperator => "share links through the operator",
             NewOperatorFeature::ProxyApi => "proxy API",
             NewOperatorFeature::CopyTarget => "copy target",
             NewOperatorFeature::CopyTargetExcludeContainers => "copy target excluded containers",
@@ -1505,6 +1544,9 @@ impl Display for NewOperatorFeature {
             NewOperatorFeature::MultiClusterKafkaBranchRelay => {
                 "one Kafka branch shared between clusters"
             }
+            NewOperatorFeature::MultiClusterPreviewBranches => {
+                "previews that use a branch database of another cluster"
+            }
             NewOperatorFeature::DbBranchConfigMapSource => {
                 "DB branching ConfigMap connection sources"
             }
@@ -1589,7 +1631,7 @@ impl NewOperatorFeature {
     /// cluster list and default cluster, so a lone `multiCluster.enabled` fails startup).
     pub fn helm_values(&self) -> &'static [&'static str] {
         match self {
-            NewOperatorFeature::LocalShare => &[],
+            NewOperatorFeature::LocalShare | NewOperatorFeature::LocalShareViaOperator => &[],
             NewOperatorFeature::PreviewEnv
             | NewOperatorFeature::PreviewTlsDelivery
             | NewOperatorFeature::PreviewAutoscale
@@ -1602,7 +1644,8 @@ impl NewOperatorFeature {
             | NewOperatorFeature::PreviewCodeSyncMultiCluster
             | NewOperatorFeature::PreviewCodeSyncReplicas
             | NewOperatorFeature::PreviewWake
-            | NewOperatorFeature::PreviewSessionRoutes => &["operator.previewEnv"],
+            | NewOperatorFeature::PreviewSessionRoutes
+            | NewOperatorFeature::MultiClusterPreviewBranches => &["operator.previewEnv"],
             NewOperatorFeature::SqsQueueSplitting
             | NewOperatorFeature::SqsQueueSplittingDirect
             | NewOperatorFeature::SqsQueueSplittingWithJqFilter => &["operator.sqsSplitting"],

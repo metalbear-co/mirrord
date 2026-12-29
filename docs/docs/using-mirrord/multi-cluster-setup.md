@@ -718,12 +718,14 @@ operator:
       mode: replicas
 ```
 
-For previews that use database branching:
+For previews that use database branching, and from operator `3.251.0` in both modes for [a preview whose branch is on another cluster](multi-cluster.md#previews-with-a-branch-on-another-cluster):
 
-* **Each workload cluster needs Kubernetes `1.29` or later.** The operator adds a native sidecar container to the preview replicas. Older versions of Kubernetes do not run it correctly.
+* **Each workload cluster needs Kubernetes `1.29` or later.** The operator adds a native sidecar container to the preview's pods. Older versions of Kubernetes do not run it correctly.
 * **Upgrade the Primary and workload operators together.** Mismatched versions refuse to establish the branch tunnel; non-branching previews are unaffected.
 
-`operator.multiCluster.preview.maxTunnelStreams` (default `256`) limits how many database connections all the preview replicas in one workload cluster can hold open to branch databases at the same time. It does not limit previews or branches - only open connections. A connection is one entry in an app's database pool: 20 running previews whose apps each pool 10 connections hold 200, and an idle preview holds none because its pods are gone. The default is sized well above what typical setups hold open at once; raise it if you run more. At the limit, new connections fail and the database driver retries; running connections are unaffected. The stream that each running code sync replica holds to get its code doesn't count toward it. In both modes, from operator `3.249.0`, the connections that apps on a workload cluster hold to the broker of a [Kafka branch](multi-cluster.md#kafka-branching-in-multi-cluster) on the Default cluster count toward it too, those of sessions included.
+`operator.multiCluster.preview.maxTunnelStreams` (default `256`), set in the Primary's chart, limits how many database connections the previews in one workload cluster can hold open through the tunnel at the same time. It does not limit previews or branches - only open connections. In `default-cluster` mode, that is every preview with [a branch on another cluster](multi-cluster.md#previews-with-a-branch-on-another-cluster), which uses the tunnel for all its branches.
+
+To size it, add up all the previews that use the tunnel: pods × connections in the app's pool × branches. For example, 200 previews of one pod, a pool of 5 and one branch hold 1000 connections. An idle preview holds none because its pods are gone. The default fits roughly 25 to 50 pods with one branch each, at pool sizes of 10 to 5. Each connection also holds a port-forward open on the API server of the branch's cluster. At the limit, new connections fail and the database driver retries; running connections are unaffected. The stream that each running code sync replica holds to get its code doesn't count toward it. In both modes, from operator `3.249.0`, the connections that apps on a workload cluster hold to the broker of a [Kafka branch](multi-cluster.md#kafka-branching-in-multi-cluster) on the Default cluster count toward it too, those of sessions included.
 
 Previews that use [code sync](../use-cases/preview-environments-code-sync.md) in this mode need newer versions than the ones above. With an older operator on a workload cluster, they run on the Default cluster only. A workload cluster that doesn't meet the code sync requirements fails the preview: see [Code Sync in Multi-Cluster](multi-cluster.md#code-sync-in-multi-cluster).
 
