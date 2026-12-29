@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    ops::Not,
     time::{Duration, SystemTime},
 };
 
@@ -25,7 +26,7 @@ use tracing::Level;
 use crate::{
     config::{
         KillArgs, LocalSessionCommand, SessionArgs, SessionCommonArgs, SessionDeleteArgs,
-        SessionListArgs, SessionListFormat,
+        SessionListArgs, SessionListFormat, hex_id,
     },
     error::CliError,
     util::remove_proxy_env,
@@ -456,31 +457,23 @@ async fn try_kill_remote_session(
     session_id: &str,
     key: Option<&str>,
 ) -> Result<RemoteKillResult, CliError> {
-    let alternate_id = alternate_remote_session_id(session_id);
-    let session_ids = match load_remote_sessions(common, key).await {
+    // The id of a session that runs without the operator is a UUID.
+    let Ok(id) = hex_id(session_id) else {
+        return Ok(RemoteKillResult::NotFound);
+    };
+
+    match load_remote_sessions(common, key).await {
         Ok(remote_sessions) => {
-            let matching_session = remote_sessions.into_iter().find(|session| {
-                session
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| id == session_id || alternate_id.as_deref() == Some(id))
-            });
+            let listed = remote_sessions
+                .iter()
+                .filter_map(|session| session.id.as_deref())
+                .any(|listed_id| hex_id(listed_id) == Ok(id));
 
-            let Some(remote_session_id) = matching_session.and_then(|session| session.id) else {
+            if listed.not() {
                 return Ok(RemoteKillResult::NotFound);
-            };
-
-            vec![remote_session_id]
-        }
-        Err(CliError::OperatorStatusNotFound) => {
-            let mut session_ids = vec![session_id.to_owned()];
-
-            if let Some(alternate_id) = alternate_id {
-                session_ids.push(alternate_id);
             }
-
-            session_ids
         }
+        Err(CliError::OperatorStatusNotFound) => {}
         Err(CliError::OperatorNotInstalled) => return Ok(RemoteKillResult::Unavailable),
         Err(error) => return Err(error),
     };
@@ -492,13 +485,12 @@ async fn try_kill_remote_session(
 
     let session_api: Api<SessionCrd> = Api::all(operator_api.client().clone());
 
-    for session_id in session_ids {
-        if delete_remote_session_with_name(&session_api, &session_id).await? {
-            return Ok(RemoteKillResult::Killed);
-        }
+    // The operator lists a session under its hex id, but deletes it only by the decimal one.
+    if delete_remote_session_with_name(&session_api, &id.to_string()).await? {
+        Ok(RemoteKillResult::Killed)
+    } else {
+        Ok(RemoteKillResult::NotFound)
     }
-
-    Ok(RemoteKillResult::NotFound)
 }
 
 async fn operator_api_with_client_certificate(
@@ -559,13 +551,6 @@ async fn delete_remote_session_with_name(
             "failed to kill remote session `{session_name}`: {error}"
         ))),
     }
-}
-
-fn alternate_remote_session_id(session_id: &str) -> Option<String> {
-    u64::from_str_radix(session_id, 16)
-        .ok()
-        .map(|id| id.to_string())
-        .filter(|alternate_id| alternate_id != session_id)
 }
 
 fn primary_process(session: &SessionInfo) -> Option<&ProcessInfo> {

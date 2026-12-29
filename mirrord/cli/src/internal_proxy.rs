@@ -189,12 +189,15 @@ pub(crate) fn install_ci_shutdown_handler(
 /// `@reporter`: a reference to the reporter for chaos metrics which will not prevent the session
 /// monitor from being cancelled. To skip reporting chaos metrics (for example in tests) use
 /// [`Weak::new()`].
+///
+/// `@shutdown`: the token that ends the internal proxy, which the API's `/kill` route cancels.
 async fn start_session_monitor(
     config: &LayerConfig,
     is_operator: bool,
     reporter: Weak<RwLock<ChaosAnalyticsReporter>>,
     session_id: String,
     required_for_db_portforwards: bool,
+    shutdown: CancellationToken,
 ) -> (MonitorTx, ChaosWatcherRx) {
     use tokio::sync::watch;
 
@@ -252,8 +255,6 @@ async fn start_session_monitor(
         port_subscriptions: Vec::new(),
         config: config_value,
     };
-
-    let shutdown = CancellationToken::new();
 
     let sessions_dir = home_dir().map(|home_dir| home_dir.join(".mirrord").join("sessions"));
 
@@ -392,6 +393,7 @@ pub(crate) async fn proxy(
         Arc::downgrade(&chaos_reporter),
         local_session_id.clone(),
         needs_db_portforwards,
+        shutdown_handler.token.clone(),
     )
     .await;
     if needs_db_portforwards

@@ -102,8 +102,12 @@ async fn events(
     )
 }
 
-/// Cancels the API server's cancellation token, triggering graceful shutdown of the API server
-/// only. The mirrord session lifecycle is managed separately by the intproxy.
+/// Ends the mirrord session by cancelling the token that the intproxy shuts down on.
+///
+/// A session otherwise lasts as long as any process that runs with mirrord, so this is how a user
+/// ends one that a forgotten child process keeps open. See
+/// [`IntProxy::run_with_shutdown`](crate::IntProxy::run_with_shutdown) for what happens to those
+/// processes.
 async fn kill(State(state): State<AppState>) -> impl IntoResponse {
     state.shutdown.cancel();
     Json(serde_json::json!({"status": "shutting_down"}))
@@ -181,6 +185,9 @@ fn verify_session_id(session_id: &str) -> bool {
 ///
 /// `sessions_dir` is created on demand (and on unix, set to mode `0o700`). Tests pass a
 /// tempdir; the production caller passes `~/.mirrord/sessions`.
+///
+/// `/kill` cancels `shutdown`, which must be the token of the intproxy whose session this serves,
+/// or the route stops only this server.
 pub async fn start_api_server(
     sessions_dir: PathBuf,
     session_info: SessionInfo,
