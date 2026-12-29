@@ -163,9 +163,8 @@ Three values work best within these ranges:
 | `maxSessionTimeSeconds` | Above `sessionSetupDeadlineSeconds` | A cap below the setup deadline reaches sessions before a client can connect to them. The Operator logs a warning on startup. |
 
 Clusters are set up one after another, so use a higher setup deadline when sessions split queues on
-more than two clusters, or when copied pods are slow to start. Before operator `3.252.0`, the
-wait for the previous split counted against the 150 seconds of the start, so the setup deadline only
-had to be above 150.
+more than two clusters, or when copied pods are slow to start. Before operator `3.252.0`, the wait
+for the previous split counted against the 150 seconds of the start.
 
 The unused TTL and the setup deadline cover separate phases, so they can be set independently.
 
