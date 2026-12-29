@@ -194,7 +194,7 @@ app leaves behind keeps the session, and any queue split it holds, open after th
    on this machine with that key. Its processes are killed.
 
 {% hint style="info" %}
-Ending a session with `mirrord kill` requires mirrord `3.301.2` or later. With an earlier version, use
+Ending a session with `mirrord kill` requires mirrord `3.301.1` or later. With an earlier version, use
 `mirrord operator session kill --id {id}`.
 {% endhint %}
 
