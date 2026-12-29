@@ -29,7 +29,10 @@ function fetchAll() {
     // A build server often clones only the newest commit, but the date of a page and the release of a ticket need the whole history.
     const shallow = git(repo, 'rev-parse', '--is-shallow-repository').toString().trim() === 'true';
     const history = shallow ? ['--unshallow'] : [];
-    const { status, stderr } = spawnSync('git', ['-C', repo, 'fetch', ...history, 'origin', ...(shallow ? [git(repo, 'rev-parse', 'HEAD').toString().trim()] : []), ...wanted, 'refs/tags/*:refs/tags/*'], { encoding: 'utf8' });
+    // A build server may leave the clone without a remote. This repository is public, so its address works as well.
+    const known = spawnSync('git', ['-C', repo, 'remote', 'get-url', 'origin']).status === 0;
+    const from = known ? 'origin' : site.repository;
+    const { status, stderr } = spawnSync('git', ['-C', repo, 'fetch', ...history, from, ...(shallow ? [git(repo, 'rev-parse', 'HEAD').toString().trim()] : []), ...wanted, 'refs/tags/*:refs/tags/*'], { encoding: 'utf8' });
     // Git keeps a tag that is here already and says so. That is right for tags that move, such as "latest", and the new ones still arrive.
     const failed = (stderr ?? '').split('\n').filter((line) => /^(fatal|error)|rejected/.test(line) && !/would clobber existing tag/.test(line));
     if (status && (failed.length || !/would clobber/.test(stderr))) console.warn(`Could not fetch the newest commits and tags of ${name}, so a ticket that came out lately may still say "Not released yet". ${failed[0] ?? ''}`);
