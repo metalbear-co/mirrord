@@ -8,6 +8,18 @@ This project uses [*towncrier*](https://towncrier.readthedocs.io/) and the chang
 
 <!-- towncrier release notes start -->
 
+## [3.301.1](https://github.com/metalbear-co/mirrord/tree/3.301.1) - 2026-12-29
+
+
+### Fixed
+
+- The configuration reference for PostgreSQL, CockroachDB, SQL Server and
+  Spanner branches says that copy mode `empty` with `tables` copies the listed
+  tables, which needs operator 3.250.0 or later.
+- `mirrord kill` and the stop button in `mirrord ui` now end the session they
+  stop, also when only a leftover child process keeps it open. Stopping a
+  session of another machine by its id works too.
+
 ## [3.301.0](https://github.com/metalbear-co/mirrord/tree/3.301.0) - 2026-12-28
 
 
