@@ -1,5 +1,7 @@
 use futures::TryStreamExt;
-use mirrord_intproxy_protocol::{LayerToProxyMessage, ProxyToLayerMessage, codec::CodecError};
+use mirrord_intproxy_protocol::{
+    LayerToProxyMessage, LocalMessage, ProxyToLayerMessage, codec::CodecError,
+};
 use mirrord_protocol::{FileRequest, FileResponse};
 use mirrord_protocol_api::client::{ClientError, MirrordClient};
 use tracing::Level;
@@ -29,26 +31,26 @@ pub async fn new_layer_conn(layer: LayerInfo, client: MirrordClient) -> Result<(
     } = layer;
 
     let (mut tx, mut rx) = mirrord_intproxy_protocol::codec::make_async_framed::<
-        ProxyToLayerMessage,
-        LayerToProxyMessage,
+        LocalMessage<ProxyToLayerMessage>,
+        LocalMessage<LayerToProxyMessage>,
     >(stream);
 
     loop {
         match rx.try_next().await {
-            Ok(Some(msg)) => tx
-                .send(handle_request(msg, &client).await?)
+            Ok(Some(LocalMessage { message_id, inner })) => tx
+                .send(LocalMessage {
+                    message_id,
+                    inner: handle_request(inner, &client).await?,
+                })
                 .await
                 .expect("TODO(intproxy2)"),
-            Ok(None) => {
-                break Ok(());
-            }
-            Err(err) => {
-                return Err(err.into());
-            }
+            Ok(None) => break Ok(()),
+            Err(err) => return Err(err.into()),
         }
     }
 }
 
+#[tracing::instrument(level = Level::TRACE)]
 async fn handle_request(
     msg: LayerToProxyMessage,
     client: &MirrordClient,
@@ -71,6 +73,7 @@ async fn handle_request(
     }
 }
 
+#[tracing::instrument(level = Level::TRACE)]
 pub async fn handle_file_request(
     req: FileRequest,
     client: &MirrordClient,
@@ -79,14 +82,12 @@ pub async fn handle_file_request(
         (
             $message:ident,
             with_response { $($req:ident => $resp:ident,)* }
-            no_response { $($oneshot:ident,)* }
         ) => {
             match req {
                 $(FileRequest::$req(request) => {
                     let resp = client.make_request(request).await.extract_response_err()?;
                     Ok(FileResponse::$resp(resp))
                 },)*
-                $(FileRequest::$oneshot(_request) => todo!(), )*
             }
         }
     }
@@ -121,10 +122,8 @@ pub async fn handle_file_request(
             Futimens => Futimens,
             Fchown => Fchown,
             Fchmod => Fchmod,
-        }
-        no_response {
-            CloseDir,
-            Close,
+            CloseDir => Close,
+            Close => Close,
         }
     )
 }
