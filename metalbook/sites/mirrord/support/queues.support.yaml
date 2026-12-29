@@ -1,0 +1,151 @@
+# Which queue service supports which queue splitting feature. The format is described in engine/lib/support.mjs.
+title: What each queue can do
+above: {page: /release-stages/feature-matrix, heading: didnt-find-what-you-are-looking-for}
+about: What queue splitting can do with each queue service, so your local app gets only the messages meant for you.
+order: 1
+strip: {title: "What queue splitting can do with {name}", more: Compare all queues}
+columns:
+  - id: headers
+    label: Filter by header
+    means: You choose your messages by the labels sent next to the content, called headers, attributes or properties.
+  - id: body
+    label: Filter by content
+    means: You choose your messages by what is inside them, with a small jq program.
+  - id: files
+    label: Name from a mounted file
+    means: Your app can read the queue name from a file that comes from a ConfigMap or a Secret, not only from an environment variable.
+  - id: injected
+    label: Name from an injected file
+    means: Your app can read the queue name from a file that another tool, such as Vault or a CSI driver, puts into its pods.
+  - id: keda
+    label: KEDA autoscaling
+    means: KEDA, which adds and removes pods by queue length, keeps working during a split. An admin turns this on in the operator's Helm chart.
+  - id: names
+    label: Own temporary names
+    means: You can choose how the temporary queues that mirrord creates are named, for example to fit your access rules.
+  - id: drain
+    label: Waits for leftovers
+    means: After the last session ends, the deployed app gets time to read what is left in its temporary queue. This is not about the queue of your own session.
+  - id: since
+    label: Needs operator
+    means: The lowest operator version the docs name for splitting this service with MirrordSplitConfig, the current way to set it up.
+rows:
+  - name: Amazon SQS
+    page: /sharing-the-cluster/queue-splitting/sqs
+    cells:
+      headers: { is: yes, at: "#setting-a-filter", proof: 'All received messages will have an SQS attribute `baggage` containing `mirrord-session=alice`.' }
+      body: { is: yes, at: "#setting-a-filter", proof: 'only when the message body is valid JSON and contains `"client": "a"`' }
+      files: { is: yes, at: "#describe-consumed-queues", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'read the queue name from a file mounted from a `configMap` or `secret` volume (`volume.name` + `volume.file`) instead of an environment variable' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "from operator 3.201.0", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "from operator 3.215.0", proof: 'Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka' }
+      names: { is: yes, at: "#authenticate-and-authorize-the-mirrord-operator", proof: 'If you set `spec.tmpNameTemplate` in a `MirrordSplitConfig`, its temporary queues are named from that template instead' }
+      drain: { is: yes, at: "#if-all-sqs-sessions-are-over-but-the-remote-service-still-didnt-change-back-to-read-from-the-origina", proof: 'it will keep reading from the temporary queue until it is empty, or until `spec.drainTimeout` runs out' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting via `MirrordSplitConfig` requires mirrord operator `3.170.0` or later' }
+
+  - name: Azure Service Bus
+    page: /sharing-the-cluster/queue-splitting/azure-service-bus
+    cells:
+      headers: { is: yes, at: "#setting-a-filter", proof: 'only messages whose AMQP application property `tenant` has the exact value `alice`' }
+      body: { is: yes, at: "#setting-a-filter", proof: 'You can also use `jq_filter` to match on message body content' }
+      files: { is: yes, at: "#appconfig-reference-fields", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'File mounted from a `configMap` or `secret` volume (`volume.name` + `volume.file`), used instead of an environment variable' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "from operator 3.201.0", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "queues from operator 3.215.0, subscriptions need no change", proof: 'Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ. Everywhere else, including Azure Service Bus subscriptions, the target keeps reading its own queue, and its triggers need no change' }
+      names: { is: partly, at: "#temporary-resource-name-template", note: "for queues only, not for topic subscriptions", proof: 'The Topic/Subscription model names its subscriptions on its own and ignores the template.' }
+      drain: { is: yes, at: "#drain-timeout", proof: 'After all splitting sessions end, the operator will wait for the fallback subscription to drain before deleting temporary resources.' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting for Azure Service Bus requires mirrord operator `3.170.0` or later' }
+
+  - name: BullMQ
+    page: /sharing-the-cluster/queue-splitting/bullmq
+    cells:
+      headers: { is: no, at: "#setting-a-filter", note: "filters read the job's data instead", proof: 'Filters match against the parsed JSON value of this `data` field. `message_filter` matches regexes against top-level JSON fields' }
+      body: { is: yes, at: "#setting-a-filter", note: "the job's data has to be JSON", proof: 'the local application will receive only jobs whose `data` JSON contains `"priority": "high"`' }
+      files: { is: yes, at: "#describe-consumed-queues", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'the BullMQ queue name. Uses the same structure as other queue services (`env`, `envLike`, `volume`' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#queue-names-in-mounted-config-files", note: "from operator 3.201.0", proof: 'Read a longer Redis Pub/Sub, BullMQ or Temporal name from a `configMap` volume, a `podFile` source or an env var.' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "from operator 3.215.0", proof: 'Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ.' }
+      names: { is: yes, at: "#temporary-queue-names", proof: 'To use a different format, set `spec.tmpNameTemplate` in the `MirrordSplitConfig`' }
+      drain: { is: yes, at: "#drain-timeout", proof: 'the operator waits for the deployed workload to finish the jobs in the main queue, then restores the workload' }
+      since: { is: text, note: "3.175.0", proof: 'Queue splitting for BullMQ requires mirrord operator `3.175.0` or later' }
+
+  - name: Google Cloud Pub/Sub
+    page: /sharing-the-cluster/queue-splitting/gcp-pubsub
+    cells:
+      headers: { is: yes, at: "#setting-a-filter", proof: 'under ID `user-events`. All received messages will have a Pub/Sub attribute `env` with the value `dev`.' }
+      body: { is: yes, at: "#setting-a-filter", proof: 'only when the message body (base64-decoded) is valid JSON and contains `"user_id": "test-user"`' }
+      files: { is: yes, at: "#describe-consumed-subscriptions", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'read the subscription name from a file mounted from a `configMap` or `secret` volume (`volume.name` + `volume.file`) instead of an environment variable' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "from operator 3.201.0", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "from operator 3.215.0", proof: 'Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ.' }
+      names: { is: yes, at: "#authorize-deployed-consumers", proof: 'This prefix is customizable via the `spec.tmpNameTemplate` field in your `MirrordSplitConfig` resource.' }
+      drain: { is: yes, at: "#drain-timeout", proof: 'Drain indefinitely - the temporary subscription is kept until fallback messages are drained.' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting for Google Cloud Pub/Sub requires mirrord operator `3.170.0` or later' }
+
+  - name: Kafka
+    page: /sharing-the-cluster/queue-splitting/kafka
+    cells:
+      headers: { is: yes, at: "#filtering-on-headers", proof: 'All received messages will have a Kafka header `baggage` containing `mirrord-session=alice`.' }
+      body: { is: yes, at: "#filtering-on-message-content-with-jq", note: "from operator 3.183.0, with the Java client from 3.232.0", proof: '`jq_filter` for Kafka requires mirrord operator `3.183.0` or later' }
+      files: { is: yes, at: "#describe-consumed-queues", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'read the topic name from a file mounted from a `configMap` or `secret` volume (`volume.name` + `volume.file`) instead of an environment variable' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "from operator 3.201.0", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "from operator 3.215.0; queue entries that share a topic need extra setup", proof: 'Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`)' }
+      names: { is: yes, at: "#customizing-temporary-kafka-queue-names", note: "one format for the whole operator, set in its Helm chart", proof: 'You can adjust the format of the created queue names to suit your needs' }
+      drain: { is: yes, at: "#configuring-workload-restart", note: "from operator 3.194.0", proof: 'lets the patched workload finish consuming what is already in the temporary topic' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting via `MirrordSplitConfig` requires mirrord operator `3.170.0` or later' }
+
+  - name: NATS (JetStream)
+    page: /sharing-the-cluster/queue-splitting/nats
+    cells:
+      headers: { is: yes, at: "#setting-a-filter", proof: 'the local application will receive only messages carrying an `x-tenant` header with the value `test`' }
+      body: { is: yes, at: "#setting-a-filter", proof: 'the local application will receive only messages whose JSON body contains `"user_id": "test-user"`' }
+      files: { is: yes, at: "#describe-consumed-streams", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'how the application discovers the stream name. Each entry can use the same structure as other queue services: `env`, `envLike`, `volume`' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "from operator 3.201.0", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "from operator 3.215.0", proof: 'Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ.' }
+      names: { is: yes, at: "#how-it-works", proof: 'With a `tmpNameTemplate` that has no `{{RANDOM}}`, every split and session of the config gets the same stream names.' }
+      drain: { is: yes, at: "#how-it-works", proof: 'When the whole split ends, the deployed workload first drains the main-output stream' }
+      since: { is: unknown }
+
+  - name: NATS (core)
+    page: /sharing-the-cluster/queue-splitting/nats
+    cells:
+      headers: { is: yes, at: "#core-nats-pub-sub-no-jetstream", proof: 'filters use `queue_type: NATSPubSub` with the same `message_filter` (headers) and `jq_filter`' }
+      body: { is: yes, at: "#core-nats-pub-sub-no-jetstream", proof: 'with the same `message_filter` (headers) and `jq_filter` (`subject` / `headers` / `payload` document) as JetStream splitting' }
+      files: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "for a Secret from operator 3.233.0", proof: 'Queue splitting requires that the application read the queue name from an environment variable, from a config file mounted from a ConfigMap or Secret volume' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: unknown }
+      names: { is: unknown }
+      drain: { is: no, at: "#core-nats-pub-sub-no-jetstream", note: "core NATS stores nothing, so messages sent while a split stops can be lost", proof: 'messages published while the split is being set up, torn down, or while the operator is briefly unavailable are not replayed' }
+      since: { is: text, at: "#core-nats-pub-sub-no-jetstream", note: "3.205.0", proof: 'Core NATS pub/sub splitting requires operator and Helm chart `3.205.0` or later' }
+
+  - name: RabbitMQ
+    page: /sharing-the-cluster/queue-splitting/rabbitmq
+    cells:
+      headers: { is: yes, at: "#setting-a-filter", proof: 'All received messages will have a message header `baggage` containing `mirrord-session=alice`.' }
+      body: { is: yes, at: "#filtering-with-jq", note: "from operator 3.201.0", proof: 'Use `jq_filter` to match on the message body, or on headers whose name you don''t know in advance.' }
+      files: { is: yes, at: "#describe-consumed-queues", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'read the queue name from a file mounted from a `configMap` or `secret` volume (`volume.name` + `volume.file`) instead of an environment variable' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#how-it-works", note: "from operator 3.201.0", proof: 'or from a file injected into its pods, for example by Vault' }
+      keda: { is: yes, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "from operator 3.215.0", proof: 'Triggers are redirected wherever a split moves the target onto a temporary queue: Amazon SQS, Apache Kafka (except triggers on the consumer groups of entries that share a topic, which you redirect with `scaleTriggerOverrides`), Google Cloud Pub/Sub, Azure Service Bus queues, BullMQ, NATS JetStream, and RabbitMQ.' }
+      names: { is: yes, at: "#temporary-queue-names", proof: 'To use a different format, set `spec.tmpNameTemplate` in the `MirrordSplitConfig`' }
+      drain: { is: yes, at: "#ending-the-split", proof: 'The operator stops forwarding new messages and lets the patched workload read what is already in its temporary queue.' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting via `MirrordSplitConfig` requires mirrord operator `3.170.0` or later' }
+
+  - name: Redis Pub/Sub
+    page: /sharing-the-cluster/queue-splitting/redis-pubsub
+    cells:
+      headers: { is: no, at: "#setting-a-filter", note: "messages have no headers, so filters read the content instead", proof: 'Redis Pub/Sub messages have no headers or attributes, so filters match against the **message payload**' }
+      body: { is: yes, at: "#setting-a-filter", note: "the message has to be JSON", proof: 'the local application will receive only messages whose JSON payload contains `"priority": "high"`' }
+      files: { is: yes, at: "#describe-consumed-channels", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'Each uses the same structure as other queue services (`env`, `envLike`, `volume`' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#queue-names-in-mounted-config-files", note: "from operator 3.201.0", proof: 'Read a longer Redis Pub/Sub, BullMQ or Temporal name from a `configMap` volume, a `podFile` source or an env var.' }
+      keda: { is: unknown }
+      names: { is: unknown }
+      drain: { is: no, at: "#drain-timeout", proof: 'It does not wait for unread messages to be consumed first.' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting for Redis Pub/Sub requires mirrord operator `3.170.0` or later' }
+
+  - name: Temporal
+    page: /sharing-the-cluster/queue-splitting/temporal
+    cells:
+      headers: { is: yes, at: "#setting-a-filter", note: "also by workflow ID, workflow type or activity type", proof: 'a Temporal header value (e.g. `header.x-user`)' }
+      body: { is: yes, at: "#filtering-with-jq", note: "reads the input of the task", proof: 'the local worker will receive only tasks whose first input argument starts with `test-jq-`' }
+      files: { is: yes, at: "#describe-consumed-task-queues", note: "from operator 3.198.0, for a Secret from 3.233.0", proof: 'Each `appConfig` field uses the same structure as other queue services (`env`, `envLike`, `volume`' }
+      injected: { is: yes, at: "/sharing-the-cluster/queue-splitting#queue-names-in-mounted-config-files", note: "from operator 3.201.0", proof: 'Read a longer Redis Pub/Sub, BullMQ or Temporal name from a `configMap` volume, a `podFile` source or an env var.' }
+      keda: { is: partly, at: "/sharing-the-cluster/queue-splitting#autoscaled-targets-with-keda", note: "KEDA is paused and your app stays at one replica during the split", proof: 'A Temporal target polls a task queue the operator serves, which KEDA cannot measure, so KEDA is paused at one replica for the duration of the split instead.' }
+      names: { is: yes, at: "#how-it-works", proof: 'put on a virtual task queue (a `mirrord-` name, or one rendered from `tmpNameTemplate`)' }
+      drain: { is: partly, at: "#keeping-the-split-after-the-last-session", note: "from operator 3.243.0; waits 60 seconds unless you set a time, then drops the rest, which Temporal may send again", proof: 'an unset `spec.drainTimeout` on a Temporal split is a 60 second cap, not an unlimited wait' }
+      since: { is: text, note: "3.170.0", proof: 'Queue splitting for Temporal requires mirrord operator `3.170.0` or later' }

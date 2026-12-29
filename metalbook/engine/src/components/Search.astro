@@ -1,0 +1,63 @@
+---
+import { icon } from '../icons';
+import nav from '../generated/nav.json';
+import { site } from '../../lib/site.mjs';
+import { address, flatten } from '../nav';
+
+const looks = Object.fromEntries(site.sections.map((section) => [section.label, { icon: section.icon ?? 'book', color: section.color ?? 'violet' }]));
+const pages = nav.flatMap((section) => section.groups.flatMap((group) => flatten(group.items)).map((item) => ({ ...item, section: section.label })));
+const popular = (site.search?.popular ?? []).map((path) => pages.find((page) => page.path === path)).filter(Boolean);
+---
+
+<site-search data-settings={site.search?.settings && address(site.search.settings)} data-settings-section={pages.find((page) => page.path === site.search?.settings)?.section ?? ''}>
+	<button type="button" class="mb-find-open" data-open-modal aria-label="Search" aria-keyshortcuts="Meta+K Control+K">
+		<Fragment set:html={icon('search', 17)} />
+		<span>Search the docs</span>
+		<kbd>Ctrl K</kbd>
+	</button>
+
+	<dialog class="mb-find" aria-label="Search">
+		<div class="mb-find-top">
+			<Fragment set:html={icon('search', 21)} />
+			<input type="text" role="combobox" aria-expanded="true" aria-controls="mb-find-list" aria-label="Search the docs" placeholder={site.search?.placeholder ?? 'What are you looking for?'} autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" />
+			<button type="button" class="mb-find-clear" hidden>Clear</button>
+			<button type="button" class="mb-find-close" aria-label="Close search"><kbd>esc</kbd></button>
+		</div>
+		<div class="mb-find-filters" role="group" aria-label="Search in">
+			<button type="button" data-section="" aria-pressed="true">Everything</button>
+			{site.sections.map((section) => (
+				<button type="button" data-section={section.label} data-color={looks[section.label].color} aria-pressed="false">
+					<Fragment set:html={icon(looks[section.label].icon, 15)} />{section.label}<b></b>
+				</button>
+			))}
+		</div>
+		<div class="mb-find-body">
+			<div class="mb-find-list" id="mb-find-list" role="listbox" aria-label="Results"></div>
+			<div class="mb-find-view" aria-hidden="true"></div>
+		</div>
+		<div class="mb-find-foot">
+			<span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>tab</kbd> next section</span>
+			<button type="button" class="mb-find-ask"><Fragment set:html={icon('spark', 15)} /><span>Ask Claude</span></button>
+		</div>
+		<template class="mb-find-start">
+			<div class="mb-find-recent" hidden><p>Recent searches</p></div>
+			<p>Good places to start</p>
+			{popular.map((page) => (
+				<a role="option" href={address(page.path)} data-color={looks[page.section].color}>
+					<i set:html={icon(looks[page.section].icon)} /><span><strong>{page.label}</strong><small>{page.section}</small></span>
+				</a>
+			))}
+		</template>
+		<template class="mb-find-icons">
+			{site.sections.map((section) => <i data-section={section.label} data-color={looks[section.label].color} set:html={icon(looks[section.label].icon)} />)}
+			<i data-section="#" set:html={icon('hash', 15)} />
+			<i data-section="recent" set:html={icon('clock')} />
+		</template>
+	</dialog>
+</site-search>
+
+<script is:inline>
+	// Shows the right shortcut before the page is drawn.
+	if (/(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) document.querySelector('.mb-find-open kbd').textContent = '⌘ K';
+</script>
+<script>import '../scripts/search.js';</script>

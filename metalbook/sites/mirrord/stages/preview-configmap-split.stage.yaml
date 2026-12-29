@@ -1,0 +1,38 @@
+# Drawn in place of preview-configmap-split.svg on the queue splitting overview.
+replaces: preview-configmap-split.svg
+title: Every reader gets its own copy of the config file
+alt: The mirrord operator reads your ConfigMap worker-config from the cluster and the config_mounts content from your mirrord.json. It copies each one and swaps only the topic name. The deployed workload gets a copy with the fallback topic, preview pod A gets its two files with topic mirrord-tmp-A-orders, and preview pod B gets a copy with topic mirrord-tmp-B-orders.
+view: steps
+size: [980, 478]
+actors:
+  config: {kind: card, label: Your ConfigMap, color: yellow, at: [145, 150], size: [262, 96], lines: [worker-config, "kafka.consumer.topic: orders"]}
+  mounts: {kind: card, label: config_mounts, color: yellow, at: [145, 326], size: [262, 96], lines: ["topic: orders", "logLevel: debug"]}
+  operator: {kind: router, label: mirrord operator, note: swaps only the names, at: [454, 238], size: [240, 326], slots: 2, rules: [{y: 248, text: for the app, color: teal, message: F, code: false}, {y: 304, text: for preview A, color: coral, message: A, code: false}, {y: 360, text: for preview B, color: sky, message: B, code: false}]}
+  workload: {kind: card, label: Deployed workload, color: teal, at: [806, 84], size: [318, 96], lines: ["/config: qs-cm-...", "topic: mirrord-tmp-fallback-orders"], chips: [134, -28]}
+  pod_a: {kind: card, label: Preview pod A, color: coral, at: [806, 238], size: [318, 138], lines: ["/config: pcm-a-split-vol0", "/config-pr: pcm-a-config-mounts", "topic: mirrord-tmp-A-orders", "logLevel: debug"], chips: [134, -49]}
+  pod_b: {kind: card, label: Preview pod B, color: sky, at: [806, 392], size: [318, 96], lines: ["/config: pcm-b-split-vol0", "topic: mirrord-tmp-B-orders"], chips: [134, -28]}
+messages:
+  O1: {label: orders, color: yellow, means: the real topic name, start: config}
+  O2: {label: orders, color: yellow, start: mounts}
+  F: {color: teal, means: the fallback topic name}
+  A: {color: coral, means: the topic name of preview A}
+  B: {color: sky, means: the topic name of preview B}
+steps:
+  - title: Two files
+    say: The topic name sits in a ConfigMap in the cluster and in feature.preview.config_mounts of your mirrord.json. The operator reads both.
+    send: ["config ~> operator: O1", "mounts ~> operator: O2"]
+    point: {at: config, side: top, say: "I am copied, never changed", width: 30}
+  - title: The app
+    clear: [operator]
+    say: The pods of the deployed workload roll onto a copy with the fallback topic. That topic carries the messages no filter matches.
+    send: ["operator ~> workload: F"]
+    mark: {workload: ok}
+  - title: Preview A
+    say: Preview pod A reads both its files, the ConfigMap copy and your own content. Both now name the topic made for A.
+    send: ["operator ~> pod_a: A"]
+    point: {at: mounts, side: bottom, say: "Only the topic is swapped. logLevel stays debug", width: 26}
+    mark: {workload: ok, pod_a: ok}
+  - title: Preview B
+    say: Preview pod B gets its own copy of the same ConfigMap, with the topic made for B.
+    send: ["operator ~> pod_b: B"]
+    mark: {workload: ok, pod_a: ok, pod_b: ok}

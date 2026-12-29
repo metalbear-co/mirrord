@@ -1,0 +1,166 @@
+# Everything Metalbook needs to know about the mirrord docs. The engine itself knows nothing about mirrord.
+name: mirrord Docs
+url: https://metalbear.com
+# Other hosts that old links use for the same pages.
+also: [https://www.metalbear.com, https://metalbear.co, https://www.metalbear.co]
+base: /mirrord/docs
+# Search engines are told to stay away until this is true.
+published: false
+# False keeps the titles Google knows today and ignores the ones in search.yaml. Useful for the first weeks after the move.
+newTitles: true
+repository: https://github.com/metalbear-co/mirrord
+# Who makes this and what it is about, for the facts search engines read.
+company: {name: MetalBear, sameAs: [https://github.com/metalbear-co]}
+software: {name: mirrord, url: https://metalbear.com/mirrord, applicationCategory: DeveloperApplication, operatingSystem: "macOS, Linux, Windows", description: "Run local code, written by developers or AI coding agents, in the context of a Kubernetes cluster.", offers: {"@type": Offer, price: "0", priceCurrency: USD}}
+
+# The four tabs. Each one is a folder with a SUMMARY.md, which the build never changes. HEAD is this checkout, with the edits
+# that are not committed yet, so a pull request shows its own pages.
+sections:
+  - id: docs
+    label: Documentation
+    icon: book
+    color: violet
+    path: ""
+    source: {repo: .., ref: HEAD, folder: docs/docs, settings: docs/.gitbook.yaml, before: {repo: ../../docs, ref: origin/main, folder: docs, until: 3a843d8d4}}
+    edit: https://github.com/metalbear-co/mirrord/edit/main/docs/docs/
+    # Tiles above the menu. The note "newest release" is filled in by the build.
+    pins:
+      - {page: /getting-started/quick-start, label: Quick Start, note: Install it and run your app, icon: play, color: teal}
+      - {page: /getting-started/plans, label: Features by plan, note: "Open source, Team, Enterprise", icon: list, color: coral}
+      - {page: /release-stages/feature-matrix, label: Feature support, note: "Every platform and its stage", icon: grid, color: violet}
+      - {page: /changelog/whats-new, label: "What's new", note: newest release, icon: spark, color: yellow}
+    # The icon in front of each group of the menu.
+    groups:
+      Getting Started: {icon: play, color: teal}
+      IDE Extensions: {icon: code, color: violet}
+      Use Cases: {icon: target, color: coral}
+      Using mirrord: {icon: plug, color: violet}
+      Sharing the Cluster: {icon: people, color: teal}
+      Managing mirrord: {icon: shield, color: yellow}
+      FAQ: {icon: help, color: coral}
+      Reference: {icon: list, color: violet}
+  - id: guides
+    label: Guides
+    icon: compass
+    color: teal
+    path: /guides
+    source: {repo: .., ref: HEAD, folder: guides/guides, settings: guides/.gitbook.yaml}
+    edit: https://github.com/metalbear-co/mirrord/edit/main/guides/guides/
+    groups:
+      AI Guides: {icon: spark, color: violet}
+      AI Coding Agents: {icon: robot, color: teal}
+      AI Sandboxes: {icon: box, color: yellow}
+      CI and Preview Environments: {icon: flow, color: coral}
+      End-to-End Tests: {icon: target, color: violet}
+      Queue Guides: {icon: list, color: teal}
+      Language Guides: {icon: code, color: yellow}
+  - id: config
+    label: Configuration
+    icon: sliders
+    color: yellow
+    path: /config
+    source: {repo: .., ref: origin/docs, folder: configuration}
+  - id: changelog
+    label: Changelog
+    icon: tag
+    color: coral
+    path: /changelog
+    source: {git: https://github.com/metalbear-co/docs-changelog, ref: main, folder: changelog}
+
+# What a ticket number looks like in a commit message.
+tickets: '(?:INT|COR|MBE)-\d+'
+
+# Products with versions. Pages say "operator 3.170.0 or later"; the names below are how they say it.
+products:
+  - id: operator
+    label: Operator
+    # What a tag in the text says before the number. Empty here, so "3.245+" alone is always the operator.
+    tag: ""
+    changelog: README.md
+    # Where its releases are tagged, to look up which release a ticket came out in. Without a checkout of the operator next to
+    # this repository, its tickets stay "Not released yet".
+    code: {repo: ../../operator, ref: origin/main, notes: public/changelog.d}
+    names: [mirrord operator, operator, operator chart, helm chart, chart, mirrord-operator chart]
+  - id: cli
+    label: mirrord CLI
+    short: CLI
+    tag: CLI
+    changelog: mirrord.md
+    code: {repo: .., ref: origin/main, notes: changelog.d, skip: [docs, guides, metalbook]}
+    names: [mirrord CLI, CLI, mirrord, mirrord-cli, mirrord binary]
+  - id: vscode
+    label: VS Code extension
+    tag: VS Code
+    changelog: mirrord-vscode.md
+    names: [VS Code extension, VSCode extension, mirrord VS Code extension]
+  - id: intellij
+    label: JetBrains plugin
+    tag: JetBrains
+    changelog: mirrord-intellij.md
+    names: [JetBrains plugin, IntelliJ plugin, mirrord JetBrains plugin]
+# The two products a reader can set in the version picker.
+picker: [operator, cli]
+# A version note is a small tag in the text. After this many months the tag goes away, and only the list at the top of the page keeps it.
+versions: {forget: 6}
+# How far along each feature is. Both pictures are drawn from the pages themselves, see engine/lib/status.mjs.
+status: {page: /release-stages/feature-matrix, stages: /release-stages, order: [Planned, Alpha, Beta, GA]}
+
+# Addresses that GitBook forwards today but no file in our repos mentions.
+redirects:
+  getting-started/install-mirrord: getting-started/quick-start/install-mirrord
+  managing-mirrord/operator: reference/operator
+  ref/architecture: reference/architecture
+  reference/configuration: config/options
+  reference/copy-target: using-mirrord/copy-target
+  sharing-the-cluster/db-branching/connection: sharing-the-cluster/db-branching/more/connection
+  sharing-the-cluster/db-branching/iam-authentication: sharing-the-cluster/db-branching/more/iam-authentication
+  sharing-the-cluster/db-branching/management: sharing-the-cluster/db-branching/more/management
+  sharing-the-cluster/db-branching/migrations: sharing-the-cluster/db-branching/more/migrations
+  troubleshooting: faq/troubleshooting
+  using-mirrord/beyond-kubernetes/ecs-metalbear-cloud: using-mirrord/beyond-kubernetes/ecs/ecs-metalbear-cloud
+  using-mirrord/beyond-kubernetes/ecs-operator-hosted: using-mirrord/beyond-kubernetes/ecs/ecs-operator-hosted
+  using-mirrord/beyond-kubernetes/ecs-sample-app: using-mirrord/beyond-kubernetes/ecs/ecs-sample-app
+  using-mirrord/serverless/ecs: using-mirrord/beyond-kubernetes/ecs
+  using-mirrord/steal: using-mirrord/incoming-traffic
+
+# Fonts of the preview pictures, by weight. The same files the pages use, in theme/fonts/.
+cards:
+  sans: {400: pxiEyp8kv8JHgFVrJJfecg.woff2, 500: pxiByp8kv8JHgFVrLGT9Z1xlFQ.woff2, 600: pxiByp8kv8JHgFVrLEj6Z1xlFQ.woff2, 700: pxiByp8kv8JHgFVrLCz7Z1xlFQ.woff2}
+  mono: {400: -F63fjptAgt5VM-kVkqdyU8n1i8q1w.woff2, 500: -F6qfjptAgt5VM-kVkqdyU8n3twJwlBFgg.woff2}
+
+# What the search window shows before anything is typed.
+search:
+  placeholder: Search pages, settings and releases
+  # A search for the exact name of a setting offers its heading on this page first.
+  settings: /config/options
+  popular:
+    - /getting-started/quick-start
+    - /config/options
+    - /sharing-the-cluster/queue-splitting
+    - /use-cases/preview-environments
+    - /sharing-the-cluster/db-branching
+    - /faq/troubleshooting
+
+links:
+  - {label: GitHub, href: https://github.com/metalbear-co/mirrord}
+  - {label: Pricing, href: https://metalbear.com/mirrord/pricing/}
+
+# Links that are broken in the pages today. The left side is what the page says, the right side is what it should say.
+# Fix them in the repository and delete the line here. "*" means any page.
+fixes:
+  "*":
+    https://metalbear.com/mirrord/docs/overview/quick-start/#installation: https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord#install
+    https://metalbear.com/mirrord/docs/using-mirrord/copy-target/#replacing-a-whole-deployment-using-scale_down: https://metalbear.com/mirrord/docs/using-mirrord/copy-target#replacing-a-whole-workload-using-scale_down
+  /using-mirrord/incoming-traffic/filter-incoming-traffic:
+    /docs/troubleshooting/utilities.md#response-header-injection: https://metalbear.com/mirrord/docs/faq/troubleshooting/utilities#response-header-injection
+  /using-mirrord/incoming-traffic/filter-incoming-traffic/filtering-by-json-body:
+    "https://metalbear.com/mirrord/docs/config#:~:text=%22-,agent,-%22%3A%20%7B": https://metalbear.com/mirrord/docs/config/options#root-agent
+  /reference/traffic:
+    https://metalbear.com/mirrord/docs/config#feature.network.incoming.http_filter.header_filter: https://metalbear.com/mirrord/docs/config/options#feature-network-incoming
+    https://metalbear.com/mirrord/docs/config#feature.network.incoming.http_filter.path_filter: https://metalbear.com/mirrord/docs/config/options#feature-network-incoming
+  /config/options:
+    "#root-shortened": "#root-feature"
+    "#feature-network-ports": "#feature-network-incoming-ports"
+    "#feature-network-ignore_ports": "#feature-network-incoming-ignore_ports"
+  /changelog:
+    /integrations/datadog/Mirrord_Operator_Dashboard.json: https://github.com/metalbear-co/mirrord/blob/main/docs/docs/managing-mirrord/assets/Mirrord_datadog_Operator_Dashboard.json

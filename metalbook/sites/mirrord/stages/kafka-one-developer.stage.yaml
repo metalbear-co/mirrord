@@ -1,0 +1,33 @@
+# Drawn in place of 1-user-kafka.svg on the Kafka page.
+replaces: 1-user-kafka.svg
+title: What changes when a splitting session starts
+alt: Before the session, the deployed app reads the topic directly. When Alice starts mirrord, the operator reads the topic instead and creates two temporary topics. Messages that match Alice's filter go to her laptop, and all other messages go to the deployed app.
+view: steps
+size: [1000, 490]
+actors:
+  orders: {kind: queue, label: orders, note: your topic, logo: kafka, at: [130, 166], size: [220, 62]}
+  operator: {kind: router, label: mirrord operator, note: sorts by filter, at: [410, 232], size: [240, 344], slots: 2, from: 2, rules: [{y: 232, text: "user = alice", color: coral, message: A}, {y: 364, text: everything else, color: teal, message: C, code: false}]}
+  alice_topic: {kind: queue, label: for Alice, note: temporary, color: coral, temporary: true, at: [660, 232], size: [150, 60], slots: 2, from: 2}
+  app_topic: {kind: queue, label: for the app, note: temporary, color: teal, temporary: true, at: [660, 364], size: [150, 60], slots: 2, from: 2}
+  alice: {kind: laptop, label: Alice, color: coral, at: [886, 224], size: [172, 100], from: 2}
+  app: {kind: app, label: Deployed app, color: teal, at: [886, 376], size: [172, 92]}
+arrows:
+  orders > app: {sides: [bottom, bottom], via: [[130, 462], [886, 462]], until: 1, number: 0.5}
+messages:
+  A: {color: coral, means: an order for Alice, start: orders}
+  C: {color: teal, means: any other order, start: orders}
+steps:
+  - title: Before
+    say: Without a session, the deployed app reads every order straight from the topic. Alice's code never sees one.
+    send: ["orders -> app: A", "orders -> app: C"]
+  - title: Start
+    clear: [app]
+    say: Alice starts mirrord. The operator takes over the topic and creates two temporary ones, for her and for the app.
+    point: [{at: alice_topic, side: top, say: Made for this session and deleted after it, width: 24}, {at: operator, side: left, say: "The app stops reading the topic directly", width: 18, shift: [0, 76]}]
+  - title: Read
+    say: From now on the operator is the one that reads new orders from your topic.
+    send: ["orders ~> operator: A", "orders ~> operator: C"]
+  - title: Split
+    say: Alice's order goes to her laptop. The other order goes to the deployed app, which works as before.
+    send: ["operator ~> alice_topic: A", "operator -> app_topic: C", "+alice_topic ~> alice: A", "app_topic -> app: C"]
+    mark: {alice: ok, app: ok}

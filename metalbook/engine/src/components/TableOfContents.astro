@@ -1,0 +1,21 @@
+---
+import Default from '@astrojs/starlight/components/TableOfContents.astro';
+
+const mb = Astro.locals.starlightRoute.entry.data.mb;
+---
+
+{mb?.toc ? (
+	<nav class="mb-toc-releases" aria-labelledby="mb-toc-title">
+		<h2 id="mb-toc-title">Versions</h2>
+		{mb.toc.map((month) => (
+			<div>
+				<p>{month.label}</p>
+				<ul>
+					{month.items.map((item) => (
+						<li><a href={`#${item.id}`} data-version={item.text}>{item.product && <span class="mb-product" data-product={item.product}></span>}<span>{item.text}</span><time>{item.day}</time></a></li>
+					))}
+				</ul>
+			</div>
+		))}
+	</nav>
+) : <Default />}

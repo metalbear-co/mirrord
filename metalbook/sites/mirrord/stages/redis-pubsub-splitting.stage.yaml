@@ -1,0 +1,34 @@
+# Drawn in place of redis-pubsub-splitting.svg on the Redis Pub/Sub page.
+replaces: redis-pubsub-splitting.svg
+title: How a Redis Pub/Sub channel is split
+alt: A producer publishes messages to the Redis channel orders. The mirrord operator subscribes to that channel, checks each message against the session filters and publishes it again. Messages that match go to a session channel that Alice's laptop reads, and all others go to a main channel that the deployed app reads.
+view: steps
+size: [980, 520]
+actors:
+  shop: {kind: service, icon: shop, label: Producer, note: sends messages, at: [84, 82], size: [136, 104]}
+  orders: {kind: queue, label: orders, note: original channel, at: [340, 90], size: [230, 62]}
+  operator: {kind: router, label: mirrord operator, note: checks the session filters, at: [164, 336], size: [300, 328], slots: 2, rules: [{y: 338, text: "user = alice", color: coral, message: A}, {y: 456, text: everything else, color: teal, message: C, code: false}]}
+  session: {kind: queue, label: "mirrord-user1-orders-...", color: coral, temporary: true, at: [520, 338], size: [230, 60], slots: 3}
+  main: {kind: queue, label: "mirrord-main-orders-...", color: teal, temporary: true, at: [520, 456], size: [230, 60], slots: 3}
+  alice: {kind: laptop, label: Alice, color: coral, at: [850, 324], size: [170, 104]}
+  app: {kind: app, label: Deployed app, color: teal, at: [850, 460], size: [170, 88]}
+messages:
+  A: {color: coral, means: a message for Alice}
+  C: {color: teal, means: any other message}
+steps:
+  - title: Publish
+    say: The producer sends two messages to the channel orders with PUBLISH, as it always does.
+    send: ["shop -> orders: A", "shop -> orders: C"]
+    point: {at: orders, side: right, say: Nothing changes for whoever sends, width: 20}
+  - title: Subscribe
+    say: The mirrord operator listens to the same channel with SUBSCRIBE and checks each message against the session filters.
+    send: ["orders ~> operator: A", "orders ~> operator: C"]
+  - title: Match
+    say: A message that matches Alice's filter is published again to her session channel. Her local app reads it there.
+    send: ["operator ~> session: A", "+session ~> alice: A"]
+    point: {at: alice, side: top, say: "I run my code with mirrord exec", width: 34}
+    mark: {alice: ok}
+  - title: The rest
+    say: Every other message goes to the main channel. The deployed app reads it there, because its channel env var was patched.
+    send: ["operator -> main: C", "+main -> app: C"]
+    mark: {alice: ok, app: ok}

@@ -1,0 +1,28 @@
+# Drawn in place of ci-jenkins-flow-2.svg on the Jenkins guide.
+like: ci-gitlab-flow-2
+replaces: ci-jenkins-flow-2.svg
+words: {Merge request: Pull request, merge request: pull request, GitLab runner: Jenkins agent, GitLab: GitHub, .gitlab-ci.yml: Jenkinsfile, "Stop: on merge or close": "Cleanup: a separate job"}
+alt: A pull request starts a Multibranch Pipeline build on the Jenkins agent. It builds the new image and runs mirrord preview start, and the mirrord operator creates a preview pod in staging. The build comments the key on the pull request. Requests from a reviewer with that key go to the preview pod, and all others go to the deployed orders. A separate cleanup job, every 30 minutes, runs mirrord preview stop and the operator deletes the pod.
+steps:
+  - title: Build
+    say: Opening a pull request or pushing to it starts a Multibranch Pipeline build. Its first stage builds the new image.
+    send: ["request -> pipeline: P"]
+  - title: Preview
+    say: The preview stage runs mirrord preview start, and the mirrord operator creates a preview pod with the new image.
+    clear: [pipeline]
+    send: ["pipeline ~> operator: S", "+operator ~> preview: S"]
+    point: {at: preview, side: top, say: "I copy the pod spec of the target", width: 40, late: true}
+  - title: Comment
+    say: The build writes the key in a comment on the pull request, so a reviewer knows how to open the preview.
+    clear: [preview]
+    send: ["pipeline -> request: k"]
+  - title: Review
+    say: The mirrord agent sends the reviewer's requests, which carry the key, to the preview pod. All other requests go to the deployed orders.
+    clear: [request]
+    send: ["reviewer -> agent: K", "+agent ~> preview: K", "agent -> orders: O"]
+    mark: {preview: ok, orders: ok}
+  - title: Cleanup
+    say: A separate cleanup job runs every 30 minutes. It runs mirrord preview stop for closed pull requests, and the operator deletes the pod.
+    clear: [preview, orders]
+    send: ["pipeline ~> operator: X", "+operator ~> preview: X"]
+    point: {at: preview, side: top, say: "I also go away when my time limit, the TTL, runs out", width: 30, late: true}

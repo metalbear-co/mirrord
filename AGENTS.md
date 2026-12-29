@@ -163,6 +163,9 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
   released yet. A pull request into `main` from a branch of this repository gets a GitBook preview. `mirrord mcp`
   embeds `docs/docs` and `guides/guides` when it's built, so an edit there reaches it only with the next release.
   `docs/AGENTS.md` says how to check that GitBook imported a merge, and what to do when an import fails.
+- `metalbook/` is a trial docs site that builds `docs/` and `guides/`, next to the GitBook one, which still serves
+  `metalbear.com/mirrord/docs`. It's an npm project of its own, outside the pnpm workspace and Bazel, so CI doesn't
+  build it. Cloudflare Pages does, and links a preview on a pull request that changes `metalbook/`.
 - `skills/` came from `metalbear-co/skills`, which keeps its earlier history. Users install the skills from that
   repository, so `publish-skills.yaml` copies `skills/` there on every merge to `main` that changes it, and the next
   copy replaces a change made in that repository directly. `mirrord mcp` embeds `skills/skills` when it's built

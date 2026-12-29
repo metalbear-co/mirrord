@@ -1,0 +1,38 @@
+# Drawn in place of gcp-single-session.svg on the Google Cloud Pub/Sub page.
+replaces: gcp-single-session.svg
+title: One developer splits a subscription
+alt: Publishers send messages to original-topic, which feeds original-subscription. The mirrord forwarder reads that subscription and applies the session filter. Messages for tenant alpha go through session-output-topic and session-output-sub to Alice's laptop, and messages that do not match go through main-output-topic and main-output-sub to the deployed target app.
+view: steps
+size: [980, 550]
+actors:
+  publishers: {kind: service, icon: cloud, label: Publishers, note: send messages, at: [86, 72]}
+  topic: {kind: queue, label: original-topic, at: [320, 80], size: [180, 62], slots: 3}
+  sub: {kind: queue, label: original-subscription, at: [580, 80], size: [200, 62], slots: 3}
+  forwarder: {kind: router, label: mirrord forwarder, note: applies the filter, at: [144, 356], size: [246, 324], slots: 2, rules: [{y: 356, text: "tenant = alpha", color: coral, message: A}, {y: 478, text: no match, color: teal, message: C, code: false}]}
+  session_topic: {kind: queue, label: session-output-topic, color: coral, temporary: true, at: [402, 356], size: [170, 60], slots: 2}
+  session_sub: {kind: queue, label: session-output-sub, color: coral, temporary: true, at: [626, 356], size: [170, 60], slots: 2}
+  main_topic: {kind: queue, label: main-output-topic, color: teal, temporary: true, at: [402, 478], size: [170, 60], slots: 2}
+  main_sub: {kind: queue, label: main-output-sub, color: teal, temporary: true, at: [626, 478], size: [170, 60], slots: 2}
+  alice: {kind: laptop, label: Alice, color: coral, at: [866, 346], size: [170, 100]}
+  app: {kind: app, label: Target app, color: teal, at: [866, 484], size: [170, 90]}
+arrows:
+  sub > forwarder: {sides: [bottom, top], bend: 0.45}
+messages:
+  A: {color: coral, means: a message for tenant alpha}
+  C: {color: teal, means: any other message}
+steps:
+  - title: Publish
+    say: Publishers send messages to the topic, and the topic passes them to its subscription. Nothing changes here.
+    send: ["publishers -> topic: A", "publishers -> topic: C", "+topic -> sub: A", "topic -> sub: C"]
+  - title: Read
+    say: The mirrord operator runs a forwarder that now reads the original subscription in place of the target app.
+    send: ["sub ~> forwarder: A", "sub ~> forwarder: C"]
+    point: {at: forwarder, side: right, say: "I made a temporary topic and subscription for each reader", width: 60, shift: [0, -128]}
+  - title: Match
+    say: The first message matches Alice's filter. It passes through the session topic and subscription to her local app.
+    send: ["forwarder ~> session_topic: A", "+session_topic ~> session_sub: A", "+session_sub ~> alice: A"]
+    mark: {alice: ok}
+  - title: No match
+    say: The other message goes through the main topic and subscription to the target app, the deployed consumer.
+    send: ["forwarder -> main_topic: C", "+main_topic -> main_sub: C", "+main_sub -> app: C"]
+    mark: {alice: ok, app: ok}

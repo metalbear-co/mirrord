@@ -1,0 +1,30 @@
+---
+import nav from '../generated/nav.json';
+import { icon } from '../icons';
+import { address } from '../nav';
+import Items from './SidebarItems.astro';
+import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter';
+
+const mb = Astro.locals.starlightRoute.entry.data.mb;
+const section = nav.find((one) => one.id === mb?.section) ?? nav[0];
+---
+
+<nav class="mb-sections-mobile" aria-label="Sections">
+	{nav.map((one) => <a href={address(one.path)} aria-current={one.id === section.id ? 'true' : undefined}>{one.label}</a>)}
+</nav>
+<div class="mb-sidebar" data-section={section.id}>
+	{section.pins?.length > 0 && (
+		<ul class="mb-pins">
+			{section.pins.map((pin) => (
+				<li><a href={address(pin.page)} data-color={pin.color} aria-current={pin.page === mb?.path ? 'page' : undefined}><i set:html={icon(pin.icon, 17)} /><span><strong>{pin.label}</strong><small>{pin.note}</small></span></a></li>
+			))}
+		</ul>
+	)}
+	{section.groups.map((group) => (
+		<div class="mb-group">
+			{group.label && <p data-color={group.color}>{group.icon && <i set:html={icon(group.icon, 15)} />}{group.label}</p>}
+			<Items items={group.items} path={mb?.path} />
+		</div>
+	))}
+</div>
+<div class="md:sl-hidden"><MobileMenuFooter /></div>

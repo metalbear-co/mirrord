@@ -1,0 +1,31 @@
+# Drawn in place of azure-service-bus-queue-splitting.svg on the Azure Service Bus guide.
+like: rabbitmq-tutorial
+replaces: azure-service-bus-queue-splitting.svg
+title: Two developers split one Service Bus queue
+alt: A producer sends messages, some with an application property mirrord-session=<key>, to the queue orders in a Service Bus namespace. The mirrord operator reads them and compares the properties with the filter of each session. Alice's and Bob's messages go to a temporary queue for each local consumer, and messages that match no filter go to a temporary main queue for the deployed orders-consumer.
+actors:
+  sender: {note: producer.py}
+  source: {logo: null}
+  operator: {note: compares the properties}
+steps:
+  - title: Send
+    say: The producer sends three messages to the original queue, orders. Two of them carry a session key as an application property.
+    send: ["sender -> source: A", "sender -> source: B", "sender -> source: C"]
+    point: {at: source, side: bottom, say: "mirrord-session=<key>", width: 30}
+  - title: Read
+    say: The mirrord operator receives every message and compares its application properties with the filter of each session.
+    send: ["source ~> operator: A", "source ~> operator: B", "source ~> operator: C"]
+  - title: Alice
+    say: One message has mirrord-session=alice. It goes to a temporary queue in the same namespace, and Alice's local consumer reads it.
+    send: ["operator ~> a_tmp: A", "+a_tmp ~> alice: A"]
+    point: {at: a_tmp, side: top, say: "mirrord-tmp-<random> -orders", width: 20}
+    mark: {alice: ok}
+  - title: Bob
+    say: The message with mirrord-session=bob goes to a second temporary queue, which only Bob's local consumer reads.
+    send: ["operator ~> b_tmp: B", "+b_tmp ~> bob: B"]
+    mark: {bob: ok}
+  - title: The rest
+    say: The last message matches no filter. It goes to the temporary main queue, which the deployed consumer reads.
+    send: ["operator -> c_tmp: C", "+c_tmp -> app: C"]
+    point: {at: c_tmp, side: top, say: "mirrord-tmp-<random> -main-orders", width: 20}
+    mark: {alice: ok, bob: ok, app: ok}

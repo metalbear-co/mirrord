@@ -1,0 +1,49 @@
+# Drawn in place of temporal-detailed-flow.svg on the Temporal page.
+replaces: temporal-detailed-flow.svg
+title: The path of every task, queue by queue
+alt: The operator polls the real queues checkout and shipping and checks each task against the filters. Matching tasks go to a mirrord-session-dev virtual queue that the local worker on your machine polls, the others to a mirrord-main virtual queue for the cluster worker, and tasks from billing and notify are forwarded as they are. Worker 2 polls reports and audit directly, and replies reach Temporal under the real queue names.
+view: steps
+size: [986, 650]
+actors:
+  temporal: {kind: service, icon: clock, label: Temporal, note: holds the real queues, color: yellow, at: [102, 70], size: [160, 104], chips: [50, -26]}
+  split: {kind: queue, label: "checkout, shipping", at: [94, 262], size: [156, 62], slots: 2}
+  whole: {kind: queue, label: "billing, notify", at: [94, 450], size: [156, 62], slots: 2}
+  direct: {kind: queue, label: "reports, audit", at: [94, 594], size: [156, 62], slots: 2}
+  operator: {kind: router, label: mirrord operator, note: polls the real queues, at: [368, 322], size: [304, 330], slots: 3, rules: [{y: 318, text: "workflow_id ^dev-", color: coral, message: C1}, {y: 362, text: "activity_type ^ShipOrder$", color: coral, message: S1}, {y: 406, text: everything else, color: teal, message: C2, code: false}, {y: 450, text: "not split: forward as it is", color: yellow, message: B, code: false}]}
+  session: {kind: queue, label: mirrord-session-dev-..., color: coral, temporary: true, at: [660, 262], size: [194, 60], slots: 2}
+  main: {kind: queue, label: mirrord-main-..., color: teal, temporary: true, at: [660, 380], size: [194, 60], slots: 2}
+  dev: {kind: laptop, label: Dev, color: coral, at: [886, 262], size: [150, 104], chips: [44, 18]}
+  cluster: {kind: app, label: Cluster worker, color: teal, at: [892, 430], size: [160, 134], chips: [-23, 14]}
+  worker2: {kind: app, label: Worker 2, color: ink, at: [892, 590], size: [160, 90], chips: [52, 2]}
+arrows:
+  dev > temporal: {sides: [top, right], number: 0.6}
+messages:
+  C1: {label: C, color: coral, means: "a checkout task, matches"}
+  S1: {label: S, color: coral, means: "a shipping task, matches"}
+  C2: {label: C, color: teal, means: "a checkout task, no match"}
+  B: {color: yellow, means: a billing task}
+  R: {color: ink, means: a reports task}
+  reply: {label: ok, color: violet, means: a worker's reply}
+steps:
+  - title: Poll
+    say: The operator polls the real queues checkout and shipping, and checks each task against the filter of that queue.
+    send: ["split ~> operator: C1", "split ~> operator: S1", "split ~> operator: C2"]
+    point: {at: operator, side: top, say: "A filter can look at the workflow ID or at the activity type", width: 34}
+  - title: Match
+    say: Matching tasks go to a virtual queue made for the session, one per split queue. The local worker on your machine polls it.
+    send: ["operator ~> session: C1", "operator ~> session: S1", "+session ~> dev: C1", "session ~> dev: S1"]
+    point: {at: dev, side: top, say: "mirrord patched my TEMPORAL_ADDRESS, so I talk to the operator's proxy", width: 36, late: true}
+    mark: {dev: ok}
+  - title: No match
+    say: Other tasks go to the main virtual queue, again one per split queue. The worker in the cluster polls that one.
+    send: ["operator -> main: C2", "+main -> cluster: C2"]
+    mark: {dev: ok, cluster: ok}
+  - title: Not split
+    say: billing and notify get no virtual queue, so the operator forwards their tasks as they are. Worker 2 polls reports and audit directly.
+    send: ["whole ~> operator: B", "+operator -> cluster: B", "direct -> worker2: R"]
+    point: {at: worker2, side: left, say: "No operator, no virtual queue", width: 40, shift: [0, -36]}
+    mark: {dev: ok, cluster: ok, worker2: ok}
+  - title: Reply
+    say: Every worker replies as usual. Temporal receives the replies, unchanged, under the real queue name.
+    send: ["dev ~> temporal: reply"]
+    mark: {temporal: ok}

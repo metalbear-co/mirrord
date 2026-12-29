@@ -1,0 +1,49 @@
+# Drawn in place of devin-staging-flow.svg on the Devin guide. The Factory and Claude Ship guides start from this file.
+replaces: devin-staging-flow.svg
+title: How Devin tests a change against staging
+alt: Devin starts the changed service on its own machine with mirrord up --key KEY, then sends a request with the header baggage mirrord-session=KEY through the ingress or gateway of the staging cluster. The mirrord agent in the target pod sends requests with the key through the operator to the changed service, and all other requests to the deployed service. Outgoing calls of the changed service run in the cluster and reach the real APIs, queues and databases.
+view: steps
+size: [980, 580]
+zones:
+  - {label: Devin's machine, box: [14, 24, 280, 538], color: ink}
+  - {label: Staging cluster, box: [356, 24, 610, 538], color: violet, logo: k8s}
+actors:
+  driver: {kind: service, icon: ai, label: Devin, note: tests its own change, at: [154, 134], size: [200, 108], chips: [70, -28]}
+  service: {kind: app, label: Changed service, note: runs with mirrord up, color: coral, at: [154, 366], size: [212, 124], k8s: false, chips: [0, 20]}
+  gate: {kind: service, icon: gate, label: Ingress or gateway, color: yellow, at: [490, 134], size: [200, 100], chips: [70, -26]}
+  operator: {kind: router, label: mirrord operator, note: runs the session, at: [490, 366], size: [230, 240], slots: 1}
+  agent: {kind: router, label: mirrord agent, note: in the target pod, at: [806, 192], size: [262, 248], slots: 1, rules: [{y: 278, text: "mirrord-session=KEY", color: coral, message: K}]}
+  others: {kind: service, icon: gear, label: "APIs, queues", note: and databases, at: [738, 476], size: [150, 106], chips: [52, -28]}
+  deployed: {kind: app, label: Service, note: deployed, color: teal, at: [896, 480], size: [112, 104], k8s: false, chips: [0, 28]}
+arrows:
+  operator > service: {shift: -24}
+  service > operator: {shift: 24}
+  agent > operator: {sides: [left, right], shift: -110}
+  operator > agent: {sides: [right, left], shift: -60}
+messages:
+  S: {color: violet, means: "mirrord up --key KEY"}
+  K: {color: coral, means: a request with the key}
+  O: {color: teal, means: any other request}
+  c: {color: sky, means: a call that the changed service makes}
+steps:
+  - title: Start
+    say: Devin makes a new session key and starts the changed service on its own machine. Nothing is deployed to staging.
+    send: ["driver ~> service: S"]
+    point: {at: service, side: bottom, say: "mirrord up --key KEY", width: 30, late: true}
+  - title: Request
+    say: Devin sends a request with the key through the ingress or gateway, the way any request enters staging.
+    clear: [service]
+    send: ["driver -> gate: K", "+gate -> agent: K"]
+    point: {at: driver, side: bottom, say: "baggage: mirrord-session=KEY", width: 40}
+  - title: Match
+    say: The mirrord agent checks the header. A request with the key goes through the operator to the changed service.
+    send: ["agent ~> operator: K", "+operator ~> service: K"]
+    mark: {service: ok}
+  - title: Others
+    say: All other requests go to the deployed service, so other developers and agents can use staging at the same time.
+    send: ["agent -> deployed: O"]
+    mark: {service: ok, deployed: ok}
+  - title: Calls out
+    say: Calls that the changed service makes go back through the operator and the agent, and reach the real APIs, queues and databases.
+    send: ["service ~> operator: c", "+operator ~> agent: c", "+agent ~> others: c"]
+    mark: {service: ok, deployed: ok, others: ok}

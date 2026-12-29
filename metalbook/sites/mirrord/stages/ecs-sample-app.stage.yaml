@@ -1,0 +1,49 @@
+# Drawn in place of ecs-sample-app.svg on "ECS Sample App".
+replaces: ecs-sample-app.svg
+title: The ECS sample app with MetalBear Cloud
+alt: A client sends requests to a public load balancer in an AWS VPC, which passes them to an ECS task. The mirrord agent in the task keeps ordinary requests for the orders app (v1) and sends requests with your session header through the MetalBear sessions-manager to the orders app (v2) on your machine. Both apps use the private RDS database through the task.
+view: steps
+size: [980, 600]
+zones:
+  - {label: AWS VPC, box: [172, 14, 516, 572], color: yellow}
+  - {label: ECS task (Fargate), box: [408, 44, 266, 520], color: teal}
+actors:
+  client: {kind: service, icon: terminal, label: Client, note: curl, at: [82, 112], size: [112, 104]}
+  balancer: {kind: service, icon: gate, label: Load balancer, note: public, at: [264, 112], size: [146, 104], chips: [-23, 66]}
+  agent: {kind: router, label: mirrord agent, note: checks the header, at: [541, 220], size: [234, 272], slots: 3, rules: [{y: 270, text: your header, color: coral, message: A, code: false}, {y: 318, text: no header, color: teal, message: C, code: false}]}
+  app: {kind: app, label: orders app (v1), color: teal, at: [541, 484], size: [190, 100], k8s: false}
+  rds: {kind: database, label: RDS (Postgres), color: yellow, at: [264, 484], size: [156, 116], chips: [-23, 30]}
+  cloud: {kind: router, label: sessions-manager, note: MetalBear Cloud, at: [842, 170], size: [244, 156], slots: 2}
+  you: {kind: laptop, label: Your machine, color: coral, at: [842, 456], size: [196, 124], note: "orders app (v2), mirrord up"}
+arrows:
+  agent > cloud: {shift: -36}
+  cloud > agent: {shift: 36}
+  cloud > you: {shift: -40}
+  you > cloud: {shift: 40}
+  agent > rds: {sides: [left, top]}
+messages:
+  A: {color: coral, means: a request with your session header}
+  C: {color: teal, means: a request without it}
+  Q: {color: coral, means: a database query from your code}
+  P: {label: Q, color: teal, means: a database query from the task}
+steps:
+  - title: Send
+    say: You send two requests with curl to the public load balancer. Only one carries your session header.
+    send: ["client -> balancer: A", "client -> balancer: C"]
+  - title: ECS task
+    say: The load balancer passes both to the task. The orders app there, still v1, serves the one without the header.
+    send: ["balancer -> agent: A", "balancer -> agent: C", "+agent -> app: C"]
+    point: {at: agent, side: left, say: "The remote bootstrap started me in the app container", width: 10, shift: [0, 78]}
+    mark: {app: ok}
+  - title: Your code
+    say: Your request goes through MetalBear Cloud to your machine, where your changed code, v2, answers it.
+    send: ["agent ~> cloud: A", "+cloud ~> you: A"]
+    point: {at: cloud, side: top, say: "Both sides connect out to me over HTTPS", width: 24}
+    mark: {app: ok, you: ok}
+  - title: Query
+    say: Your code needs the orders from the database. mirrord sends the query back to the task the same way.
+    send: ["you ~> cloud: Q", "+cloud ~> agent: Q"]
+  - title: Database
+    say: The database has no public endpoint, but the task can reach it. So it serves the app in the task and your code.
+    send: ["agent ~> rds: Q", "app -> rds: P"]
+    mark: {rds: ok}

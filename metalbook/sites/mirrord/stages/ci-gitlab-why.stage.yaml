@@ -1,0 +1,35 @@
+# Drawn in place of ci-gitlab-why.svg on the GitLab CI guide. The Jenkins guide starts from this file.
+replaces: ci-gitlab-why.svg
+title: Two merge requests, without and with mirrord
+alt: On the left, without mirrord, the GitLab runner of each merge request spins up its own copy of the stack. On the right, with mirrord, both merge requests test against one shared staging cluster, and each gets only one thin preview pod.
+view: steps
+size: [980, 560]
+zones:
+  - {label: Without mirrord, box: [14, 16, 446, 528], color: ink}
+  - {label: With mirrord, box: [496, 16, 470, 528], color: violet}
+actors:
+  run1: {kind: service, icon: git, label: "MR !101", note: GitLab runner, color: coral, at: [110, 176], size: [140, 108]}
+  run2: {kind: service, icon: git, label: "MR !102", note: GitLab runner, color: sky, at: [110, 408], size: [140, 108]}
+  env1: {kind: app, label: "MR !101 environment", note: a full copy of the stack, color: coral, at: [336, 176], size: [212, 140], k8s: false, chips: [0, 22]}
+  env2: {kind: app, label: "MR !102 environment", note: a full copy of the stack, color: sky, at: [336, 408], size: [212, 140], k8s: false, chips: [0, 22]}
+  run3: {kind: service, icon: git, label: "MR !101", note: GitLab runner, color: coral, at: [592, 176], size: [140, 108]}
+  run4: {kind: service, icon: git, label: "MR !102", note: GitLab runner, color: sky, at: [592, 304], size: [140, 108]}
+  staging: {kind: app, label: Staging, note: the one shared stack, color: teal, at: [836, 240], size: [212, 236], chips: [-23, 30]}
+  pod1: {kind: app, label: "MR !101", note: preview pod, color: coral, at: [782, 460], size: [104, 80], k8s: false, from: 3}
+  pod2: {kind: app, label: "MR !102", note: preview pod, color: sky, at: [896, 460], size: [104, 80], k8s: false, from: 3}
+messages:
+  A: {color: coral, means: "work of merge request !101"}
+  B: {color: sky, means: "work of merge request !102"}
+steps:
+  - title: Copies
+    say: Without mirrord, each merge request spins up its own copy of the whole stack to test against.
+    send: ["run1 -> env1: A", "run2 -> env2: B"]
+  - title: Shared
+    say: With mirrord, merge requests test against the staging cluster that is already there, and all of them share it.
+    send: ["run3 ~> staging: A", "run4 ~> staging: B"]
+    point: {at: staging, side: bottom, say: Shared by all merge requests, width: 40}
+    mark: {staging: ok}
+  - title: Previews
+    say: Each merge request can still have a place of its own. It is one thin preview pod, not a copy of the stack.
+    point: {at: pod1, side: left, say: "Only I am new, the rest is shared", width: 18}
+    mark: {staging: ok}

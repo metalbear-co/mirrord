@@ -1,0 +1,13 @@
+heading: With and without a DB branch
+title: Alice tries a migration that drops a column
+above: {page: /sharing-the-cluster/db-branching, heading: choose-your-database}
+left: On the shared database
+right: On a DB branch
+rows:
+  - same: Alice starts her app on her laptop, and it needs the staging database.
+  - [Her app connects to the database everyone uses., "mirrord prepares a branch, a temporary database for her, and points her app at it."]
+  - same: Her migration drops the `email` column.
+  - [The column is gone for the whole team., The column is gone in her branch only.]
+  - [Bob's app starts to fail., Bob's app keeps working.]
+  - [Someone has to bring the column back., The shared database never changed.]
+result: [One test stops the team, Break anything you like]

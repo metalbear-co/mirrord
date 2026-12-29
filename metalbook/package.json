@@ -1,0 +1,31 @@
+{
+  "name": "metalbook",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "description": "The mirrord docs site: Markdown in, versioned and animated docs out",
+  "scripts": {
+    "sync": "node engine/cli.mjs sync",
+    "dev": "node engine/cli.mjs dev",
+    "build": "node engine/cli.mjs build",
+    "preview": "node engine/cli.mjs preview",
+    "check": "node engine/cli.mjs check",
+    "stage": "node engine/cli.mjs stage",
+    "versions": "node engine/cli.mjs versions",
+    "numbers": "node engine/cli.mjs numbers",
+    "support": "node engine/cli.mjs support"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.43.4",
+    "astro": "7.5.4",
+    "fontkitten": "1.0.3",
+    "github-slugger": "2.0.0",
+    "sharp": "0.35.6",
+    "yaml": "2.9.1"
+  },
+  "overrides": {
+    "css-select": "7.0.0",
+    "css-what": "8.1.0",
+    "domutils": "4.1.2"
+  }
+}

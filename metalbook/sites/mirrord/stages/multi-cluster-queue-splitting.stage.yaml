@@ -1,0 +1,45 @@
+# Drawn in place of multi-cluster-queue-splitting.svg on the multi-cluster page.
+replaces: multi-cluster-queue-splitting.svg
+title: Queue splitting in two clusters at once
+alt: Clusters A in us-east-1 and B in eu-west-1 each have an original queue that the mirrord operator of that cluster reads with the same filter. Messages that match go from both clusters to one temporary session queue, which your local application or preview environment reads directly. All other messages go to a temporary queue in their own cluster for the deployed consumers.
+view: steps
+size: [980, 674]
+zones:
+  - {label: Cluster A (us-east-1), box: [14, 18, 462, 392], logo: k8s}
+  - {label: Cluster B (eu-west-1), box: [504, 18, 462, 392], logo: k8s}
+actors:
+  queue_a: {kind: queue, label: original queue, at: [146, 119], size: [200, 56], slots: 3}
+  operator_a: {kind: router, label: mirrord operator, note: applies your filter, at: [146, 268], size: [232, 142], slots: 2}
+  temp_a: {kind: queue, label: temporary queue, color: teal, temporary: true, at: [384, 238], size: [150, 56], slots: 2}
+  app_a: {kind: app, label: Consumers, color: teal, at: [384, 354], size: [150, 80], k8s: false}
+  queue_b: {kind: queue, label: original queue, at: [636, 119], size: [200, 56], slots: 3}
+  operator_b: {kind: router, label: mirrord operator, note: applies the same filter, at: [636, 268], size: [232, 142], slots: 2}
+  temp_b: {kind: queue, label: temporary queue, color: teal, temporary: true, at: [874, 238], size: [150, 56], slots: 2}
+  app_b: {kind: app, label: Consumers, color: teal, at: [874, 354], size: [150, 80], k8s: false}
+  session: {kind: queue, label: session queue, note: temporary, color: coral, temporary: true, at: [490, 474], size: [200, 56], slots: 2}
+  alice: {kind: laptop, label: Your app, color: coral, at: [490, 595], size: [172, 90], chips: [48, 18]}
+arrows:
+  operator_a > session: {sides: [bottom, left], number: 0.6}
+  operator_b > session: {sides: [bottom, right], number: 0.35}
+messages:
+  A1: {label: A, color: coral, means: a message that matches your filter, start: queue_a}
+  C1: {label: C, color: teal, means: any other message, start: queue_a}
+  A2: {label: A, color: coral, start: queue_b}
+  C2: {label: C, color: teal, start: queue_b}
+steps:
+  - title: Read
+    say: Messages arrive in both clusters. In each one, the local mirrord operator reads the queue and applies the same filter.
+    send: ["queue_a ~> operator_a: A1", "queue_a ~> operator_a: C1", "queue_b ~> operator_b: A2", "queue_b ~> operator_b: C2"]
+    point: {at: queue_a, side: right, say: "Messages never travel from cluster to cluster", width: 19}
+  - title: Match
+    say: Messages that match go to one temporary queue that mirrord created for your session, whichever cluster they landed in.
+    send: ["operator_a ~> session: A1", "operator_b ~> session: A2"]
+  - title: Your app
+    say: Your local application reads that queue directly, so it gets the matches from both clusters.
+    send: ["session ~> alice: A1", "session ~> alice: A2"]
+    point: {at: alice, side: right, say: "This can also be a preview environment", width: 22}
+    mark: {alice: ok}
+  - title: The rest
+    say: Everything else goes to a temporary queue in the same cluster, where the deployed consumers read it.
+    send: ["operator_a -> temp_a: C1", "operator_b -> temp_b: C2", "+temp_a -> app_a: C1", "temp_b -> app_b: C2"]
+    mark: {alice: ok, app_a: ok, app_b: ok}

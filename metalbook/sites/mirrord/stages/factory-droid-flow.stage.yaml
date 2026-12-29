@@ -1,0 +1,29 @@
+# Drawn in place of factory-droid-flow.svg on the Factory guide.
+like: devin-staging-flow
+replaces: factory-droid-flow.svg
+title: How a Factory Droid tests a change against staging
+words: {"Devin's machine": Droid machine, "Devin starts": A Factory Droid starts, Devin: Factory Droid}
+actors:
+  driver: {note: tests its own change}
+steps:
+  - title: Start
+    say: The Droid runs on a laptop, a Factory computer or a CI runner. It picks a session key and starts the changed service there.
+    send: ["driver ~> service: S"]
+    point: {at: service, side: bottom, say: "mirrord up --key KEY", width: 30, late: true}
+  - title: Request
+    say: The Droid sends a request with the key through the ingress or gateway, the way any request enters staging.
+    clear: [service]
+    send: ["driver -> gate: K", "+gate -> agent: K"]
+    point: {at: driver, side: bottom, say: "baggage: mirrord-session=KEY", width: 40}
+  - title: Match
+    say: The mirrord agent checks the header. A request with the key goes through the operator to the changed service.
+    send: ["agent ~> operator: K", "+operator ~> service: K"]
+    mark: {service: ok}
+  - title: Others
+    say: All other requests go to the deployed service, so other developers and agents can use staging at the same time.
+    send: ["agent -> deployed: O"]
+    mark: {service: ok, deployed: ok}
+  - title: Calls out
+    say: Calls that the changed service makes go back through the operator and the agent, and reach the real APIs, queues and databases.
+    send: ["service ~> operator: c", "+operator ~> agent: c", "+agent ~> others: c"]
+    mark: {service: ok, deployed: ok, others: ok}

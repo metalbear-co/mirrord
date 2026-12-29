@@ -1,0 +1,54 @@
+# Drawn in place of preview-sync-flow.svg on "Preview Environments Code Sync".
+replaces: preview-sync-flow.svg
+title: What happens after a sync
+alt: "When a sync lands in the preview pod, the pod checks if a triggered_by file changed. If yes, or on the first start, or after a failed prepare, it runs sync.prepare.command, and the app restarts when that succeeds. If prepare fails on the first start, the app does not start and mirrord preview sync fails, and if it fails later, the app keeps running. If no such file changed, sync.run.restart decides: with on_sync the app restarts, and with on_prepare it does not."
+view: steps
+size: [980, 652]
+actors:
+  sync: {kind: service, icon: file, label: A sync lands, note: in the preview pod, at: [490, 66], size: [160, 100], chips: [0, 64]}
+  question: {kind: card, label: Did a triggered_by file change?, color: yellow, at: [490, 230], size: [290, 92], code: false, lines: ["Also yes on the first start,", and after a failed prepare], chips: [112, 26]}
+  prepare: {kind: card, label: Run prepare, color: violet, at: [210, 366], size: [250, 80], lines: [sync.prepare.command], chips: [96, 20]}
+  restart: {kind: card, label: Restart the app?, color: violet, at: [770, 366], size: [250, 80], lines: [sync.run.restart], chips: [96, 20]}
+  failed: {kind: card, label: Prepare failed, color: coral, at: [146, 566], size: [264, 146], chips: [0, 50], code: false, lines: ["First start: no app, and", mirrord preview sync fails., "Later: the app keeps running."]}
+  restarted: {kind: card, label: The app restarts, color: teal, at: [490, 566], size: [236, 146], chips: [0, 50], code: false, lines: [It runs the new code]}
+  kept: {kind: card, label: No restart, color: teal, at: [834, 566], size: [264, 146], chips: [0, 50], code: false, lines: [A dev server reloads the files]}
+arrows:
+  question > prepare: {sides: [left, top]}
+  question > restart: {sides: [right, top]}
+  prepare > restarted: {bend: 0.3}
+  restart > restarted: {bend: 0.3}
+  prepare > failed: {number: 0.66}
+  restart > kept: {number: 0.66}
+messages:
+  S: {color: sky, means: a sync of your changed files}
+  yes: {label: "yes", color: yellow, means: a triggered_by file changed}
+  no: {label: "no", color: ink, means: only other files changed}
+  ok: {label: succeeds, color: teal, means: prepare worked}
+  bad: {label: fails, color: coral, means: prepare failed}
+  always: {label: on_sync, color: teal, means: restart after every sync}
+  never: {label: on_prepare, color: violet, means: restart only after prepare (the default)}
+steps:
+  - title: Sync
+    say: Your changed files land in the preview pod. The pod first checks if one of them matches triggered_by.
+    send: ["sync -> question: S"]
+    point: {at: sync, side: right, say: "I bring only the files that are new or changed", width: 24}
+  - title: Prepare
+    say: "If yes, the pod runs your prepare command, for example to install dependencies. When it succeeds, the app restarts."
+    clear: [question]
+    send: ["question -> prepare: yes", "+prepare -> restarted: ok"]
+    mark: {restarted: ok}
+  - title: Prepare fails
+    say: On the first start, the app does not start and mirrord preview sync fails. Later, the app that already runs keeps running.
+    clear: [restarted]
+    send: ["prepare -> failed: bad"]
+    mark: {failed: no}
+  - title: Restart
+    say: "If no such file changed, sync.run.restart decides. With on_sync, the app restarts after every sync."
+    clear: [prepare, failed]
+    send: ["question -> restart: no", "+restart -> restarted: always"]
+    mark: {restarted: ok}
+  - title: Keep running
+    say: With on_prepare, the default, the app is not restarted. This suits a dev server that reloads changed files itself.
+    clear: [restarted]
+    send: ["restart -> kept: never"]
+    mark: {kept: ok}

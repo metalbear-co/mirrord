@@ -1,0 +1,151 @@
+200 https://metalbear.com/mirrord/docs 
+200 https://metalbear.com/mirrord/docs/faq/limitations 
+200 https://metalbear.com/mirrord/docs/config 
+200 https://metalbear.com/mirrord/docs/faq/general 
+307 https://metalbear.com/mirrord/docs/getting-started/install-mirrord https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord
+200 https://metalbear.com/mirrord/docs/changelog 
+307 https://metalbear.com/mirrord/docs/coming-soon/preview-env https://metalbear.com/mirrord/docs/use-cases/preview-environments
+200 https://metalbear.com/mirrord/docs/faq/troubleshooting 
+307 https://metalbear.com/mirrord/docs/coming-soon/preview-env/preview-env https://metalbear.com/mirrord/docs/use-cases/preview-environments
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord/operator https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord/cli https://metalbear.com/mirrord/docs/reference/cli
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord/wsl https://metalbear.com/mirrord/docs/reference/wsl
+200 https://metalbear.com/mirrord/docs/getting-started/quick-start 
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord/cli/global-configuration https://metalbear.com/mirrord/docs/reference/cli/global-configuration
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord/intellij https://metalbear.com/mirrord/docs/ide-extensions/intellij
+307 https://metalbear.com/mirrord/docs/getting-started/installing-mirrord/vscode https://metalbear.com/mirrord/docs/ide-extensions/vscode
+200 https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord 
+200 https://metalbear.com/mirrord/docs/guides 
+200 https://metalbear.com/mirrord/docs/getting-started/quick-start/use-mirrord-in-your-ide 
+200 https://metalbear.com/mirrord/docs/getting-started/what-is-mirrord 
+200 https://metalbear.com/mirrord/docs/config/options 
+200 https://metalbear.com/mirrord/docs/guides/ai-coding-agents/claude-code 
+200 https://metalbear.com/mirrord/docs/guides/ai-coding-agents/cloud-agents 
+200 https://metalbear.com/mirrord/docs/guides/ai-coding-agents/factory 
+200 https://metalbear.com/mirrord/docs/guides/ai-guides/running-ai-agents-with-mirrord 
+200 https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator 
+200 https://metalbear.com/mirrord/docs/guides/ai-coding-agents/devin 
+200 https://metalbear.com/mirrord/docs/guides/ai-sandboxes/e2b 
+200 https://metalbear.com/mirrord/docs/guides/ai-guides/setting-up-mirrord-for-ai-tools 
+200 https://metalbear.com/mirrord/docs/guides/end-to-end-tests/playwright 
+200 https://metalbear.com/mirrord/docs/guides/ci-and-preview-environments/preview-environments-in-ci 
+200 https://metalbear.com/mirrord/docs/guides/end-to-end-tests/cypress 
+200 https://metalbear.com/mirrord/docs/guides/ai-sandboxes/daytona 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-dotnet-microservice 
+200 https://metalbear.com/mirrord/docs/guides/ai-guides/testing-ai-generated-code 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-kotlin-microservice 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-nodejs-microservice 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-go-microservice 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-ruby-microservice 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-java-microservice 
+200 https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-debug-kafka-consumers 
+200 https://metalbear.com/mirrord/docs/guides/queue-guides/how-to-debug-sqs-consumers 
+200 https://metalbear.com/mirrord/docs/ide-extensions/vscode 
+200 https://metalbear.com/mirrord/docs/guides/language-guides/how-to-debug-a-php-microservice 
+200 https://metalbear.com/mirrord/docs/managing-mirrord/admin-dashboard 
+200 https://metalbear.com/mirrord/docs/ide-extensions/intellij 
+307 https://metalbear.com/mirrord/docs/installing-mirrord/operator https://metalbear.com/mirrord/docs/getting-started/quick-start/install-the-operator
+307 https://metalbear.com/mirrord/docs/installing-mirrord https://metalbear.com/mirrord/docs/getting-started/quick-start/install-mirrord
+200 https://metalbear.com/mirrord/docs/managing-mirrord/admin-dashboard/topology 
+200 https://metalbear.com/mirrord/docs/managing-mirrord/monitoring 
+307 https://metalbear.com/mirrord/docs/managing-mirrord/policies https://metalbear.com/mirrord/docs/sharing-the-cluster/policies
+404 https://metalbear.com/mirrord/docs/managing-mirrord/local-share-ingress 
+200 https://metalbear.com/mirrord/docs/managing-mirrord/license-server 
+200 https://metalbear.com/mirrord/docs/managing-mirrord/licensing 
+200 https://metalbear.com/mirrord/docs/managing-mirrord/security 
+200 https://metalbear.com/mirrord/docs/managing-mirrord/sso 
+307 https://metalbear.com/mirrord/docs/overview/introduction https://metalbear.com/mirrord/docs/getting-started/what-is-mirrord
+307 https://metalbear.com/mirrord/docs/managing-mirrord/operator https://metalbear.com/mirrord/docs/reference/operator
+307 https://metalbear.com/mirrord/docs/managing-mirrord/profiles https://metalbear.com/mirrord/docs/sharing-the-cluster/profiles
+307 https://metalbear.com/mirrord/docs/overview https://metalbear.com/mirrord/docs/getting-started/what-is-mirrord
+307 https://metalbear.com/mirrord/docs/overview/contributing https://metalbear.com/mirrord/docs/contributing
+307 https://metalbear.com/mirrord/docs/managing-mirrord/outgoing-traffic-policies https://metalbear.com/mirrord/docs/sharing-the-cluster/policies/outgoing-traffic-policies
+307 https://metalbear.com/mirrord/docs/overview/quick-start https://metalbear.com/mirrord/docs/getting-started/quick-start
+301 https://metalbear.com/mirrord/docs/reference/copy-target https://metalbear.com/mirrord/docs/using-mirrord/copy-target
+307 https://metalbear.com/mirrord/docs/reference/configuration https://metalbear.com/mirrord/docs/config/options
+307 https://metalbear.com/mirrord/docs/overview/teams https://metalbear.com/mirrord/docs/getting-started/what-is-mirrord
+200 https://metalbear.com/mirrord/docs/reference/architecture 
+307 https://metalbear.com/mirrord/docs/overview/onboarding-wizard https://metalbear.com/mirrord/docs/getting-started/quick-start/onboarding-wizard
+200 https://metalbear.com/mirrord/docs/reference/fileops 
+200 https://metalbear.com/mirrord/docs/reference/env 
+307 https://metalbear.com/mirrord/docs/ref/architecture https://metalbear.com/mirrord/docs/reference/architecture
+200 https://metalbear.com/mirrord/docs/reference/wsl 
+200 https://metalbear.com/mirrord/docs/reference/traffic 
+307 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branch-management https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/more/management
+200 https://metalbear.com/mirrord/docs/reference/operator 
+307 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/iam-authentication https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/more/iam-authentication
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/generic 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/clickhouse 
+307 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/connection https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/more/connection
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/dynamodb 
+307 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching-advanced-config https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching
+307 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/management https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/more/management
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/mongodb 
+307 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/migrations https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/more/migrations
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/mssql 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/mysql 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/redis 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/profiles 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/overview 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/spanner 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/temporal 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/policies 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/s3 
+200 https://metalbear.com/mirrord/docs/sitemap.xml 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/postgresql 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting 
+200 https://metalbear.com/mirrord/docs/use-cases/local-development 
+200 https://metalbear.com/mirrord/docs/sharing-the-cluster/sessions 
+200 https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci 
+200 https://metalbear.com/mirrord/docs/use-cases/chaos-testing 
+307 https://metalbear.com/mirrord/docs/troubleshooting https://metalbear.com/mirrord/docs/faq/troubleshooting
+200 https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/agent-started-trials 
+200 https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/mcp-server 
+200 https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/ai-skills-plugin 
+200 https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai 
+200 https://metalbear.com/mirrord/docs/use-cases/preview-environments 
+200 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs 
+200 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes 
+307 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs-sample-app https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs/ecs-sample-app
+307 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs-operator-hosted https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs/ecs-operator-hosted
+200 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/metalbear-cloud 
+307 https://metalbear.com/mirrord/docs/using-mirrord/browser-extension https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser
+307 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs-metalbear-cloud https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs/ecs-metalbear-cloud
+200 https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/operator-hosted 
+307 https://metalbear.com/mirrord/docs/using-mirrord/connecting-external-tools https://metalbear.com/mirrord/docs/using-mirrord/connecting-tools
+200 https://metalbear.com/mirrord/docs/using-mirrord/copy-target 
+200 https://metalbear.com/mirrord/docs/using-mirrord/file-operations 
+200 https://metalbear.com/mirrord/docs/using-mirrord/environment-variables 
+307 https://metalbear.com/mirrord/docs/using-mirrord/db-branching https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching
+307 https://metalbear.com/mirrord/docs/using-mirrord/db-branch-management https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching/more/management
+200 https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic 
+200 https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic 
+307 https://metalbear.com/mirrord/docs/using-mirrord/intellij-plugin https://metalbear.com/mirrord/docs/ide-extensions/intellij
+307 https://metalbear.com/mirrord/docs/using-mirrord/db-branching-advanced-config https://metalbear.com/mirrord/docs/sharing-the-cluster/db-branching
+200 https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/debug-from-browser 
+200 https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/inspect-live-traffic 
+200 https://metalbear.com/mirrord/docs/using-mirrord/local-ui 
+307 https://metalbear.com/mirrord/docs/using-mirrord/filtering-by-json-body https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic/filtering-by-json-body
+307 https://metalbear.com/mirrord/docs/using-mirrord/mirrord-for-ci https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci
+307 https://metalbear.com/mirrord/docs/using-mirrord/outgoing-filter https://metalbear.com/mirrord/docs/using-mirrord/outgoing-traffic/filter-outgoing-traffic
+200 https://metalbear.com/mirrord/docs/using-mirrord/outgoing-traffic 
+200 https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/steal-https 
+200 https://metalbear.com/mirrord/docs/using-mirrord/outgoing-traffic/filter-outgoing-traffic 
+307 https://metalbear.com/mirrord/docs/using-mirrord/preview-environments https://metalbear.com/mirrord/docs/use-cases/preview-environments
+307 https://metalbear.com/mirrord/docs/using-mirrord/postman https://metalbear.com/mirrord/docs/using-mirrord/connecting-tools/postman
+307 https://metalbear.com/mirrord/docs/using-mirrord/queue-splitting https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting
+307 https://metalbear.com/mirrord/docs/using-mirrord/serverless https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes
+307 https://metalbear.com/mirrord/docs/using-mirrord/sessions https://metalbear.com/mirrord/docs/sharing-the-cluster/sessions
+307 https://metalbear.com/mirrord/docs/using-mirrord/sharing-the-cluster https://metalbear.com/mirrord/docs/sharing-the-cluster
+307 https://metalbear.com/mirrord/docs/using-mirrord/serverless/ecs https://metalbear.com/mirrord/docs/using-mirrord/beyond-kubernetes/ecs
+200 https://metalbear.com/mirrord/docs/using-mirrord/multiple-concurrent-sessions 
+307 https://metalbear.com/mirrord/docs/using-mirrord/steal https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic
+200 https://metalbear.com/mirrord/docs/using-mirrord/targetless 
+307 https://metalbear.com/mirrord/docs/using-mirrord/traffic-inspection https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/inspect-live-traffic
+307 https://metalbear.com/mirrord/docs/using-mirrord/vscode-extension https://metalbear.com/mirrord/docs/ide-extensions/vscode
+307 https://metalbear.com/mirrord/docs/using-mirrord/steal-https https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/steal-https
+307 https://metalbear.com/mirrord/docs/using-mirrord/wsl https://metalbear.com/mirrord/docs/reference/wsl
+307 https://metalbear.com/mirrord/docs/using-mirrord/web-browsing https://metalbear.com/mirrord/docs/using-mirrord/connecting-tools/web-browsing
+307 https://metalbear.com/mirrord/docs/using-mirrord/traffic-filtering https://metalbear.com/mirrord/docs/using-mirrord/incoming-traffic/filter-incoming-traffic

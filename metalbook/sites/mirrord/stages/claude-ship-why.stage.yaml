@@ -1,0 +1,51 @@
+# Drawn in place of claude-ship-why.svg on the Claude Ship guide.
+replaces: claude-ship-why.svg
+title: The same pull request, without and with a mirrord check
+alt: On the left, without mirrord, a pull request passes Code Review and PR Steward with no failing check to fix, is merged and deployed, and breaks staging. Each fix has to be merged and deployed to be tested. On the right, the mirrord check runs the code in staging before the merge. It fails, PR Steward pushes a fix, the check passes and the pull request is merged, while staging is unchanged for others.
+view: steps
+size: [980, 620]
+zones:
+  - {label: Without mirrord, box: [14, 16, 446, 588], color: ink}
+  - {label: With mirrord, box: [496, 16, 470, 588], color: violet}
+actors:
+  pr1: {kind: service, icon: git, label: Pull request, at: [132, 122], size: [190, 100], chips: [66, -26]}
+  review: {kind: service, icon: ai, label: Code Review, note: and PR Steward, at: [132, 312], size: [190, 108], chips: [66, -28]}
+  merge1: {kind: service, icon: gate, label: Merge, at: [132, 506], size: [190, 100], chips: [66, -26]}
+  staging1: {kind: app, label: Staging, note: breaks after the merge, color: teal, at: [362, 480], size: [168, 170], chips: [0, 26], k8s: false}
+  pr2: {kind: service, icon: git, label: Pull request, note: Code Review reads the diff, at: [636, 122], size: [220, 108], chips: [80, -28]}
+  check: {kind: router, label: mirrord check, note: runs the code in staging, at: [636, 318], size: [250, 150], slots: 2}
+  staging2: {kind: app, label: Staging, note: unchanged for others, color: teal, at: [880, 318], size: [152, 150], chips: [0, 22], k8s: false}
+  steward: {kind: service, icon: ai, label: PR Steward, note: pushes a fix, at: [584, 512], size: [146, 108], chips: [50, -30]}
+  merge2: {kind: service, icon: gate, label: Merge, at: [768, 512], size: [150, 108], chips: [50, -30]}
+arrows:
+  staging1 > pr1: {sides: [top, right], number: 0.4}
+  check > steward: {shift: -26}
+  steward > check: {shift: 26}
+  check > merge2: {sides: [bottom, top]}
+messages:
+  C: {color: coral, means: the change with a mistake in it}
+  F: {color: teal, means: the fix}
+  T: {color: violet, means: a test in staging}
+steps:
+  - title: No check
+    say: Code Review and PR Steward read the change but do not run it. No check fails, so there is nothing to fix, and it is merged.
+    send: ["pr1 -> review: C", "+review -> merge1: C"]
+  - title: It breaks
+    say: The merge deploys the change, and staging breaks. A fix is opened, and it has to be merged and deployed before anyone can test it.
+    send: ["merge1 -> staging1: C", "+staging1 -> pr1: F"]
+    mark: {staging1: no}
+  - title: Check
+    say: With mirrord, a check runs the code of the pull request in staging before the merge. This time the check fails, not staging.
+    send: ["pr2 -> check: C", "+check ~> staging2: T"]
+    point: {at: staging2, side: top, say: "Nothing was deployed to me", width: 16, late: true}
+    mark: {staging1: no, check: no}
+  - title: Fix
+    say: PR Steward gets the failure and pushes a fix to the same pull request. The check runs again.
+    clear: [staging2]
+    send: ["check -> steward: C", "+steward -> check: F"]
+    mark: {staging1: no, check: wait}
+  - title: Merge
+    say: Now the check passes and the pull request is merged. The failure was found and fixed before the merge.
+    clear: [steward]
+    send: ["check -> merge2: F"]
+    mark: {staging1: no, check: ok, merge2: ok, staging2: ok}

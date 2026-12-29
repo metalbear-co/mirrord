@@ -1,0 +1,29 @@
+# Drawn in place of 2-users-sqs.svg on the SQS page.
+replaces: 2-users-sqs.svg
+like: kafka-two-developers
+words: {"a Kafka topic": an SQS queue, Kafka topic: SQS queue, " topic": " queue"}
+actors:
+  orders: {logo: null}
+steps:
+  - title: Send
+    say: The shop sends three orders to the SQS queue, exactly as it does without mirrord.
+    send: ["shop -> orders: A", "shop -> orders: B", "shop -> orders: C"]
+    point: {at: orders, side: right, say: Nothing changes for whoever sends, width: 20}
+  - title: Read
+    say: The mirrord operator reads the queue now. The deployed app does not, so no order can go missing on the way.
+    send: ["orders ~> operator: A", "orders ~> operator: B", "orders ~> operator: C"]
+    point: {at: operator, side: left, say: "I hold all three and check them one by one", width: 16, shift: [0, -110]}
+  - title: Alice
+    say: The first order matches Alice's filter. It goes to a queue made only for her, and her laptop picks it up.
+    send: ["operator ~> alice_topic: A", "+alice_topic ~> alice: A"]
+    point: {at: alice, side: top, say: "Her breakpoint is hit", late: true}
+    mark: {alice: ok}
+  - title: Bob
+    say: The second order matches Bob's filter, so it takes the same kind of path to his laptop.
+    send: ["operator ~> bob_topic: B", "+bob_topic ~> bob: B"]
+    point: {at: operator, side: left, say: "If both filters match, only one of them gets the order", width: 16}
+    mark: {bob: ok}
+  - title: The rest
+    say: The last order matches no filter. The deployed app handles it, so everyone else on the cluster notices nothing.
+    send: ["operator -> app_topic: C", "+app_topic -> app: C"]
+    mark: {alice: ok, bob: ok, app: ok}

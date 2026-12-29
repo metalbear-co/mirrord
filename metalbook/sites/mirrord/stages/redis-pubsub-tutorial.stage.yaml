@@ -1,0 +1,32 @@
+# Drawn in place of redis-pubsub-tutorial.svg on the Redis Pub/Sub guide.
+like: rabbitmq-tutorial
+replaces: redis-pubsub-tutorial.svg
+title: Two developers split one Redis channel
+alt: A producer publishes messages to the Redis channel notifications. The mirrord operator subscribes to it, checks the JSON payload of each message and publishes it again to a temporary channel. Alice's and Bob's messages go to a channel for each local consumer, and messages that match no filter go to the main temporary channel of the deployed redis-consumer.
+actors:
+  sender: {note: publishes}
+  source: {label: notifications, logo: null}
+  operator: {note: checks the JSON payload}
+  app: {note: redis-consumer}
+steps:
+  - title: Publish
+    say: The producer publishes three messages to the original channel, notifications.
+    send: ["sender -> source: A", "sender -> source: B", "sender -> source: C"]
+  - title: Subscribe
+    say: The mirrord operator subscribes to that channel and checks the JSON payload of each message against the filter of every session.
+    send: ["source ~> operator: A", "source ~> operator: B", "source ~> operator: C"]
+    point: {at: operator, side: left, say: "I publish each message again to a temporary channel", width: 22, shift: [0, 160]}
+  - title: Alice
+    say: One payload holds mirrord-session=alice. The message goes to the temporary channel of Alice's session, and her local consumer gets it.
+    send: ["operator ~> a_tmp: A", "+a_tmp ~> alice: A"]
+    point: {at: a_tmp, side: top, say: "mirrord-tmp-<random> -notifications", width: 20}
+    mark: {alice: ok}
+  - title: Bob
+    say: The message with mirrord-session=bob goes to the channel of Bob's session in the same way.
+    send: ["operator ~> b_tmp: B", "+b_tmp ~> bob: B"]
+    mark: {bob: ok}
+  - title: The rest
+    say: The last message matches no filter. It goes to the main temporary channel, which a patched variable tells the deployed consumer to read.
+    send: ["operator -> c_tmp: C", "+c_tmp -> app: C"]
+    point: {at: c_tmp, side: top, say: "mirrord-tmp-<random> -main-notifications", width: 20}
+    mark: {alice: ok, bob: ok, app: ok}

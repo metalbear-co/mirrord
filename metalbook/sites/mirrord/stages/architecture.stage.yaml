@@ -1,0 +1,43 @@
+# Drawn in place of architecture.svg on "What is mirrord?".
+replaces: architecture.svg
+title: How mirrord connects your laptop to the cluster
+alt: A request reaches the deployed app in the cluster. The mirrord agent next to it sends a copy to your local process. When your process calls other services or the database, mirrord sends those calls through the agent, so they run inside the cluster, and the answers come back to your laptop.
+view: steps
+size: [980, 570]
+zones:
+  - {label: Kubernetes cluster, box: [392, 26, 570, 522], logo: k8s}
+actors:
+  user: {kind: browser, label: A customer, color: sky, at: [146, 100], size: [190, 100]}
+  laptop: {kind: laptop, label: Your code, color: violet, at: [146, 360], size: [212, 136], note: runs with mirrord-layer, chips: [46, 22]}
+  target: {kind: app, label: Deployed app, note: your target, color: teal, at: [540, 124], size: [196, 112], k8s: false, chips: [0, 14]}
+  agent: {kind: router, label: mirrord agent, note: next to the app, at: [540, 378], size: [238, 202], slots: 2}
+  services: {kind: service, icon: gear, label: Other services, at: [846, 246], size: [150, 104], stack: true}
+  database: {kind: database, label: Database, color: yellow, at: [846, 424], size: [140, 116]}
+arrows:
+  target > agent: {sides: [bottom, top]}
+  agent > laptop: {shift: -34}
+  laptop > agent: {shift: 34}
+messages:
+  request: {label: GET /cart, color: sky, means: a customer's request, start: user}
+  price: {label: price?, color: coral, means: a call your code makes}
+  query: {label: SELECT, color: yellow, means: a database query}
+steps:
+  - title: Request
+    say: A customer opens the cart. The request reaches the app that is deployed in your cluster.
+    send: ["user -> target: request"]
+  - title: Copy
+    say: The mirrord agent sits next to that app. It takes a copy, and the deployed app still answers the customer.
+    send: ["target ~> agent: request*"]
+    point: {at: agent, side: bottom, say: "I copy by default, but I can also hand it over", width: 60, late: true}
+  - title: Your code
+    say: The copy arrives at the code on your laptop, so your breakpoint stops on a real request.
+    send: ["agent ~> laptop: request"]
+    point: {at: laptop, side: top, say: No build and no deploy, late: true}
+    mark: {laptop: ok}
+  - title: Calls out
+    say: To answer, your code asks another service for a price and reads the database. mirrord sends both calls to the agent.
+    send: ["laptop ~> agent: price", "laptop ~> agent: query"]
+  - title: In the cluster
+    say: The agent makes those calls from inside the cluster, so your code reaches everything the deployed app can reach.
+    send: ["agent ~> services: price", "agent ~> database: query"]
+    mark: {services: ok, database: ok}

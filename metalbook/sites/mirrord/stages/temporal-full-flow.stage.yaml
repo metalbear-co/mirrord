@@ -1,0 +1,33 @@
+# Drawn in place of temporal-full-flow.svg on the Temporal page.
+replaces: temporal-full-flow.svg
+title: Two workers, and only one of them is split
+alt: The Temporal server holds six task queues. The mirrord operator polls checkout, shipping, billing and notify for Worker 1, filters the first two, passes the other two through and serves the tasks to the worker. Worker 2 runs without mirrord and polls reports and audit straight from the server.
+view: steps
+size: [980, 414]
+actors:
+  temporal: {kind: card, label: Temporal server, color: yellow, at: [136, 124], size: [240, 200], lines: [checkout, shipping, billing, notify, reports, audit]}
+  operator: {kind: router, label: mirrord operator, note: "poll, filter, route, serve", at: [464, 124], size: [240, 150], slots: 4}
+  worker1: {kind: card, label: Worker 1 (with mirrord), color: teal, at: [830, 124], size: [260, 200], lines: ["checkout: split", "shipping: split", "billing: not split", "notify: not split"], chips: [-69, 66]}
+  worker2: {kind: card, label: Worker 2 (without mirrord), color: ink, at: [830, 336], size: [260, 112], lines: [reports, audit], chips: [30, 14]}
+arrows:
+  temporal > worker2: {sides: [bottom, left]}
+messages:
+  C: {color: violet, means: a checkout task}
+  S: {color: violet, means: a shipping task}
+  B: {color: yellow, means: a billing task}
+  N: {color: yellow, means: a notify task}
+  R: {color: ink, means: a reports task}
+  A: {color: ink, means: an audit task}
+steps:
+  - title: Poll
+    say: Temporal keeps tasks in task queues. The mirrord operator polls the four queues of Worker 1 in place of the worker.
+    send: ["temporal ~> operator: C", "temporal ~> operator: S", "temporal ~> operator: B", "temporal ~> operator: N"]
+  - title: Serve
+    say: checkout and shipping are split, so the operator filters their tasks first. billing and notify pass through as they are.
+    send: ["operator ~> worker1: C", "operator ~> worker1: S", "operator ~> worker1: B", "operator ~> worker1: N"]
+    point: {at: operator, side: bottom, say: "One worker, four queues: two split, two pass through", width: 27}
+    mark: {worker1: ok}
+  - title: Direct
+    say: Worker 2 runs without mirrord. It polls its own two queues straight from Temporal, and the operator is not involved.
+    send: ["temporal -> worker2: R", "temporal -> worker2: A"]
+    mark: {worker1: ok, worker2: ok}

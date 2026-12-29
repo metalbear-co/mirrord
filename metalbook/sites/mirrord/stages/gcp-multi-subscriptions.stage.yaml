@@ -1,0 +1,38 @@
+# Drawn in place of gcp-multi-subscriptions.svg on the Google Cloud Pub/Sub page.
+replaces: gcp-multi-subscriptions.svg
+title: One queue ID that splits two subscriptions
+alt: One queue ID with envLike ^SUBSCRIPTION_ matches SUBSCRIPTION_A=sub-a and SUBSCRIPTION_B=sub-b. Each subscription gets its own forwarder and its own session and main topics and subscriptions. Matched messages from both streams go to the same laptop, and unmatched ones to the target app, which reads main-sub-A and main-sub-B.
+view: steps
+size: [980, 540]
+actors:
+  id: {kind: card, label: One queue ID, color: violet, at: [140, 72], size: [248, 112], lines: ['envLike: "^SUBSCRIPTION_"', "SUBSCRIPTION_A=sub-a", "SUBSCRIPTION_B=sub-b"]}
+  forwarder_a: {kind: router, label: mirrord forwarder A, note: reads sub-a, at: [140, 240], size: [248, 144], slots: 2}
+  forwarder_b: {kind: router, label: mirrord forwarder B, note: reads sub-b, at: [140, 446], size: [248, 144], slots: 2}
+  main_a: {kind: queue, label: main-sub-A, note: from main-topic-A, color: teal, temporary: true, at: [446, 190], size: [264, 58], slots: 2}
+  session_a: {kind: queue, label: session-sub-A, note: from session-topic-A, color: coral, temporary: true, at: [446, 290], size: [264, 58], slots: 2}
+  session_b: {kind: queue, label: session-sub-B, note: from session-topic-B, color: coral, temporary: true, at: [446, 396], size: [264, 58], slots: 2}
+  main_b: {kind: queue, label: main-sub-B, note: from main-topic-B, color: teal, temporary: true, at: [446, 496], size: [264, 58], slots: 2}
+  alice: {kind: laptop, label: Alice, color: coral, at: [702, 338], size: [150, 130], chips: [44, 26]}
+  app: {kind: app, label: Target app, note: deployed consumer, color: teal, at: [882, 338], size: [156, 116], chips: [-23, 18]}
+arrows:
+  main_a > app: {sides: [right, top], number: 0.4}
+  main_b > app: {sides: [right, bottom], number: 0.4}
+messages:
+  A1: {color: coral, means: "stream A, matches the filter", start: forwarder_a}
+  A2: {color: teal, means: "stream A, no match", start: forwarder_a}
+  B1: {color: coral, means: "stream B, matches the filter", start: forwarder_b}
+  B2: {color: teal, means: "stream B, no match", start: forwarder_b}
+steps:
+  - title: One ID
+    say: One queue ID can stand for several subscriptions. Here its pattern matches two variables of the app, one per stream.
+    point: {at: id, side: right, say: "Alice sets one filter, and it counts for both", width: 24}
+  - title: Two splits
+    say: mirrord splits each subscription on its own. Publishers of topic-a fill sub-a, those of topic-b fill sub-b, and each has its forwarder.
+  - title: Matched
+    say: Messages that match go to the session topic and subscription of their stream. Alice's local app gets them from both streams.
+    send: ["forwarder_a ~> session_a: A1", "forwarder_b ~> session_b: B1", "+session_a ~> alice: A1", "session_b ~> alice: B1"]
+    mark: {alice: ok}
+  - title: Unmatched
+    say: Every other message goes to the main topic and subscription of its stream. The deployed target app reads both.
+    send: ["forwarder_a -> main_a: A2", "forwarder_b -> main_b: B2", "+main_a -> app: A2", "main_b -> app: B2"]
+    mark: {alice: ok, app: ok}

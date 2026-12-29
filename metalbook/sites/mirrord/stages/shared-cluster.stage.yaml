@@ -1,0 +1,47 @@
+# Drawn in place of shared-cluster.svg on "Sharing the Cluster Overview".
+replaces: shared-cluster.svg
+title: How several developers use one cluster at the same time
+alt: Four developers run local processes with mirrord against one shared cluster. HTTP filters on the x-header header send requests of the shared service to Alice and Bob, and queue splitting sends messages to Bob and Carol, while everything else stays with the deployed service. Dave targets the upstream service. A mirrord policy blocks writes to the main database, and database branching gives Dave a personal branch for them.
+view: steps
+size: [980, 676]
+zones:
+  - {label: Shared cluster, box: [204, 14, 540, 648], logo: k8s}
+actors:
+  upstream: {kind: app, label: Upstream service, note: target of Dave, color: teal, at: [312, 112], size: [176, 92], k8s: false}
+  queue: {kind: queue, label: Queue, note: SQS or Kafka, at: [312, 268], size: [180, 62], slots: 3}
+  operator: {kind: router, label: mirrord operator, note: knows every filter, at: [598, 252], size: [244, 440], slots: 3, rules: [{y: 197, text: "x-header: alice", color: coral, message: R}, {y: 302, text: "x-header: bob", color: sky, message: S}, {y: 346, text: messages for Bob, color: sky, message: M, code: false}, {y: 447, text: messages for Carol, color: ink, message: N, code: false}]}
+  shared: {kind: app, label: Shared service, note: gets everything else, color: teal, at: [600, 592], size: [200, 96], k8s: false}
+  alice: {kind: laptop, label: Alice, color: coral, at: [874, 190], size: [156, 118]}
+  bob: {kind: laptop, label: Bob, color: sky, at: [874, 334], size: [156, 118]}
+  carol: {kind: laptop, label: Carol, color: ink, at: [874, 478], size: [156, 118]}
+  dave: {kind: laptop, label: Dave, color: violet, at: [98, 508], size: [140, 118]}
+  main_db: {kind: database, label: Main DB, color: yellow, at: [312, 428], size: [140, 104], chips: [0, 24]}
+  branch: {kind: database, label: DB branch, color: violet, at: [312, 588], size: [140, 104], chips: [0, 24]}
+messages:
+  R: {color: coral, means: a request for Alice}
+  S: {label: R, color: sky, means: a request for Bob}
+  T: {label: R, color: teal, means: any other request}
+  M: {color: sky, means: a queue message for Bob}
+  N: {label: M, color: ink, means: a queue message for Carol}
+  O: {label: M, color: teal, means: any other message}
+  W: {color: violet, means: a database write by Dave}
+steps:
+  - title: HTTP filters
+    say: Alice, Bob and Carol all work on the shared service. HTTP filters on x-header send each request to one developer.
+    send: ["upstream -> operator: R", "upstream -> operator: S", "upstream -> operator: T", "+operator ~> alice: R", "operator ~> bob: S", "operator -> shared: T"]
+    mark: {alice: ok, bob: ok, shared: ok}
+  - title: Queue splitting
+    say: SQS or Kafka splitting does the same for queue messages, so nobody takes a message meant for someone else.
+    clear: [alice, bob, shared]
+    send: ["queue ~> operator: M", "queue ~> operator: N", "queue ~> operator: O", "+operator ~> bob: M", "operator ~> carol: N", "operator -> shared: O"]
+    mark: {bob: ok, carol: ok, shared: ok}
+  - title: Policies
+    say: Dave works on the upstream service. A mirrord policy blocks what must not happen, such as writes to the main database.
+    send: ["dave ~> main_db: W"]
+    point: {at: main_db, side: top, say: "Write blocked", late: true}
+    mark: {main_db: no}
+  - title: DB branching
+    say: Dave gets a personal, isolated branch of the database instead. The writes land there, and the sensitive main database stays as it is.
+    clear: [main_db]
+    send: ["dave ~> branch: W"]
+    mark: {branch: ok}

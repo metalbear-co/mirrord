@@ -1,0 +1,6 @@
+# Drawn in place of before-splitting-rmq.svg on the RabbitMQ page.
+replaces: before-splitting-rmq.svg
+like: before-splitting-kafka
+words: {Kafka: RabbitMQ, " topic": " queue"}
+zones:
+  - {label: RabbitMQ cluster, box: [292, 26, 372, 186], color: yellow, logo: rabbitmq}

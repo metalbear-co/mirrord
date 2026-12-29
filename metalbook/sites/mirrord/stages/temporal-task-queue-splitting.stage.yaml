@@ -1,0 +1,43 @@
+# Drawn in place of temporal-task-queue-splitting.svg on the Temporal guide.
+replaces: temporal-task-queue-splitting.svg
+title: How one Temporal task queue is split
+alt: A starter script starts workflows on the Temporal frontend, whose real task queue is orders. The mirrord operator polls it, keeps the tasks in memory and applies the session filters. Tasks whose workflow ID starts with alice- go to a session virtual task queue, all others to a main one. The operator's Temporal proxy serves them to Alice's local worker and to the deployed orders-worker, and passes completions, heartbeats and starts on to the frontend.
+view: steps
+size: [1000, 600]
+zones:
+  - {label: Temporal frontend, box: [212, 20, 244, 154], color: yellow}
+actors:
+  starter: {kind: service, icon: terminal, label: Starter, note: starter.py, at: [94, 118], size: [132, 104]}
+  source: {kind: queue, label: orders, note: real task queue, at: [334, 122], size: [200, 62], slots: 3}
+  operator: {kind: router, label: mirrord operator, note: keeps the tasks in memory, at: [660, 140], size: [310, 240], slots: 2, rules: [{y: 184, text: "workflow_id ^alice-", color: coral, message: A}, {y: 230, text: no filter matches, color: teal, message: C, code: false}]}
+  a_tmp: {kind: queue, label: for Alice, color: coral, temporary: true, at: [572, 350], size: [150, 60], slots: 2}
+  c_tmp: {kind: queue, label: main, color: teal, temporary: true, at: [742, 350], size: [150, 60], slots: 2}
+  proxy: {kind: router, label: Operator Temporal proxy, note: serves polls from the buffered tasks, at: [530, 506], size: [440, 146], slots: 2}
+  alice: {kind: laptop, label: Alice, note: mirrord up --key alice, code: true, color: coral, at: [126, 490], size: [156, 100]}
+  app: {kind: app, label: Deployed worker, note: orders-worker, color: teal, at: [896, 506], size: [172, 104], chips: [0, 28]}
+arrows:
+  operator > a_tmp: {shift: 45}
+  operator > c_tmp: {shift: 45}
+messages:
+  A: {color: coral, means: a task whose workflow ID starts with alice-}
+  C: {color: teal, means: any other task}
+  D: {color: yellow, means: "a completion, a heartbeat or a workflow start"}
+steps:
+  - title: Start
+    say: The starter script starts two workflows, and Temporal puts their tasks on the real task queue, orders.
+    send: ["starter -> source: A", "starter -> source: C"]
+  - title: Poll
+    say: The mirrord operator polls the real task queue in place of the workers and keeps the tasks in memory.
+    send: ["source ~> operator: A", "source ~> operator: C"]
+  - title: Sort
+    say: A task that matches Alice's filter goes to the virtual task queue of her session. Every other task goes to the main one.
+    send: ["operator ~> a_tmp: A", "operator -> c_tmp: C"]
+    point: [{at: a_tmp, side: left, say: "mirrord-session- <random>-orders", width: 18}, {at: c_tmp, side: right, say: "mirrord-main- <random>-orders", width: 17}]
+  - title: Serve
+    say: Both workers poll through the operator's Temporal proxy. The proxy gives each worker the tasks from its own virtual queue.
+    send: ["a_tmp ~> proxy: A", "c_tmp -> proxy: C", "+proxy ~> alice: A", "proxy -> app: C"]
+    mark: {alice: ok, app: ok}
+  - title: Report
+    say: The proxy sends everything else on to the real frontend, such as task completions, heartbeats and workflow starts.
+    send: ["proxy -> source: D"]
+    mark: {alice: ok, app: ok}

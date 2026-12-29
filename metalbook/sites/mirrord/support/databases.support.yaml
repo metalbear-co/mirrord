@@ -1,0 +1,172 @@
+title: What each database can do
+above: {page: /release-stages/feature-matrix, heading: didnt-find-what-you-are-looking-for}
+order: 2
+about: What mirrord can do when it gives you your own branch of each database.
+strip: {title: "What a {name} branch can do", more: Compare all databases}
+columns:
+  - { id: where, label: 'Where it runs', means: 'Where mirrord puts the branch, your own copy of the database: a pod in the cluster, your machine, or your account with the database provider.' }
+  - { id: empty, label: 'Empty branch', means: 'The branch starts with no data. Your app or your migrations fill it.' }
+  - { id: schema, label: 'Schema only', means: 'The branch gets the table structure of the source database, without any rows.' }
+  - { id: all, label: 'Full copy', means: 'The branch gets the structure and all the data of the source database. For most databases the docs recommend it only for very small ones.' }
+  - { id: filter, label: 'Copy some rows', means: 'The branch gets only the data you choose, with a filter on tables, collections, keys or objects.' }
+  - { id: migrations, label: 'Migrations', means: 'mirrord runs your schema migrations on the branch before your app connects, with Flyway, Liquibase or your own container.' }
+  - { id: iam, label: 'Cloud login (IAM)', means: 'mirrord reads the source with a cloud identity from AWS or Google Cloud instead of a database password.' }
+  - { id: image, label: 'Own image', means: 'The branch runs a container image you choose instead of the default one.' }
+  - { id: since, label: 'Needs operator', means: 'The oldest mirrord operator that can branch this database in the cluster or at the provider.' }
+rows:
+  - name: ClickHouse
+    page: /sharing-the-cluster/db-branching/clickhouse
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'ClickHouse | "clickhouse" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database with no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (schemas) from the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'This allows copying only specific rows or subsets of data using SQL query filters.' }
+      migrations: { is: no, at: '/sharing-the-cluster/db-branching#key-fields', proof: '(MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch' }
+      iam: { is: unknown }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.182.0', proof: 'ClickHouse branching requires operator 3.182.0' }
+  - name: CockroachDB
+    page: /sharing-the-cluster/db-branching/cockroachdb
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'CockroachDB | "cockroachdb" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database with no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (schemas) from the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'This allows copying only specific rows or subsets of data using SQL query filters.' }
+      migrations: { is: yes, note: 'Flyway, a container from operator 3.187.0, Liquibase from operator 3.207.0', at: '/sharing-the-cluster/db-branching/more/migrations', proof: 'This page covers the migrations field of a DB branch config for MySQL, MariaDB, PostgreSQL, CockroachDB, and MSSQL.' }
+      iam: { is: unknown }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.186.0', proof: 'CockroachDB branching requires operator 3.186.0' }
+  - name: DynamoDB
+    page: /sharing-the-cluster/db-branching/dynamodb
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'DynamoDB | "dynamodb" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty branch with no tables copied' }
+      schema: { is: no, at: '#copy-modes', proof: 'there is no "schema" mode - tables are schema-on-write, so only "empty" and "all" are available' }
+      all: { is: partly, note: 'Tables and items are copied, local secondary indexes are not', at: '#known-limitations', proof: 'Local Secondary Indexes (LSIs) are not copied. Only Global Secondary Indexes (GSIs) are reconstructed on the branch' }
+      filter: { is: partly, note: 'You can pick tables and filter items, but filters with placeholders such as :min fail', at: '#known-limitations', proof: 'expressions that rely on placeholders (for example age > :min or #n = "alice") fail at runtime. Only self-contained expressions work.' }
+      migrations: { is: no, at: '/sharing-the-cluster/db-branching#key-fields', proof: '(MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch' }
+      iam: { is: yes, note: 'AWS. A full copy needs it', at: '#iam-authentication', proof: 'DynamoDB branches authenticate to the source account with "iam_auth": { "type": "aws_rds" }' }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.179.0', proof: 'DynamoDB branching requires operator 3.179.0' }
+  - name: Google Spanner
+    page: /sharing-the-cluster/db-branching/spanner
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'Google Spanner | "spanner" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - the instance and database are created in the emulator, but no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (DDL) of the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'You can customize what gets copied per table using SQL query filters, so the branch carries only the rows you need.' }
+      migrations: { is: no, at: '/sharing-the-cluster/db-branching#key-fields', proof: '(MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch' }
+      iam: { is: yes, note: 'Google Cloud, as the target pod''s own Google identity', at: '#authentication', proof: 'the branch reads the source Spanner over the Google API and authenticates as the target pod''s own Google identity' }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.182.0', proof: 'Spanner branching requires operator 3.182.0' }
+  - name: MariaDB
+    page: /sharing-the-cluster/db-branching/mariadb
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'MariaDB | "mariadb" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database with no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (schemas) from the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'This allows copying only specific rows or subsets of data using SQL query filters.' }
+      migrations: { is: yes, note: 'Flyway, Liquibase or your own container, from operator 3.235.0', at: '/sharing-the-cluster/db-branching/more/migrations', proof: 'Migrations on MariaDB branches | 3.235.0 | 3.186.0' }
+      iam: { is: yes, note: 'AWS RDS', at: '#iam-authentication', proof: 'MariaDB branches on AWS RDS can authenticate to the source database with IAM instead of a password.' }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.186.0', proof: 'MariaDB branching requires operator 3.186.0' }
+  - name: MongoDB
+    page: /sharing-the-cluster/db-branching/mongodb
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'MongoDB | "mongodb" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database' }
+      schema: { is: no, at: '#copy-modes', proof: 'MongoDB does not support a "schema" copy mode.' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | All collections and data from the source database' }
+      filter: { is: yes, at: '#collection-filters', proof: 'Developers can customize which collections are copied and apply MongoDB query filters per collection.' }
+      migrations: { is: no, at: '/sharing-the-cluster/db-branching#key-fields', proof: '(MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch' }
+      iam: { is: unknown }
+      image: { is: yes, at: '#custom-branch-image', proof: 'A branch that sets image runs that image through its own docker-entrypoint.sh.' }
+      since: { is: text, note: '3.137.0', proof: 'MongoDB branching requires operator 3.137.0' }
+  - name: MSSQL
+    page: /sharing-the-cluster/db-branching/mssql
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'MSSQL | "mssql" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database with no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (schemas) from the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'This allows copying only specific rows or subsets of data using SQL query filters.' }
+      migrations: { is: yes, note: 'Flyway from operator 3.182.0, a container from operator 3.187.0, Liquibase from operator 3.207.0', at: '/sharing-the-cluster/db-branching/more/migrations', proof: 'This page covers the migrations field of a DB branch config for MySQL, MariaDB, PostgreSQL, CockroachDB, and MSSQL.' }
+      iam: { is: unknown }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.150.0', proof: 'MSSQL branching requires operator 3.150.0' }
+  - name: MySQL
+    page: /sharing-the-cluster/db-branching/mysql
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'MySQL | "mysql" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database with no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (schemas) from the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'This allows copying only specific rows or subsets of data using SQL query filters.' }
+      migrations: { is: yes, note: 'Flyway from operator 3.182.0, a container from operator 3.187.0, Liquibase from operator 3.207.0', at: '/sharing-the-cluster/db-branching/more/migrations', proof: 'This page covers the migrations field of a DB branch config for MySQL, MariaDB, PostgreSQL, CockroachDB, and MSSQL.' }
+      iam: { is: yes, note: 'AWS RDS and Google Cloud SQL', at: '#iam-authentication', proof: 'MySQL branches can authenticate to the source database with IAM instead of a password, on both AWS RDS and GCP Cloud SQL.' }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.129.0', proof: 'MySQL branching requires operator 3.129.0' }
+  - name: PostgreSQL
+    page: /sharing-the-cluster/db-branching/postgresql
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'PostgreSQL | "pg" | Remote (k8s)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - an empty database with no schema or data' }
+      schema: { is: yes, at: '#copy-modes', proof: '"schema" | Only the table structures (schemas) from the source database, without any data' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | Everything from the source database - both schema and data' }
+      filter: { is: yes, note: 'Not together with a full copy', at: '#filtered-data-clone', proof: 'This allows copying only specific rows or subsets of data using SQL query filters.' }
+      migrations: { is: yes, note: 'Flyway from operator 3.182.0, a container from operator 3.187.0, Liquibase from operator 3.207.0', at: '/sharing-the-cluster/db-branching/more/migrations', proof: 'This page covers the migrations field of a DB branch config for MySQL, MariaDB, PostgreSQL, CockroachDB, and MSSQL.' }
+      iam: { is: yes, note: 'AWS RDS and Google Cloud SQL', at: '#iam-authentication', proof: 'PostgreSQL branches can authenticate to the source database with IAM instead of a password, on both AWS RDS and GCP Cloud SQL.' }
+      image: { is: yes, at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.131.0', proof: 'PostgreSQL branching requires operator 3.131.0' }
+  - name: Redis
+    page: /sharing-the-cluster/db-branching/redis
+    cells:
+      where: { is: text, note: 'Cluster or local', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'Redis | "redis" | Remote (k8s) or local' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing - a fresh, empty Redis instance' }
+      schema: { is: no, at: '#copy-modes', proof: 'Redis has no schema, so there is no "schema" copy mode - only "empty" and "all" are available.' }
+      all: { is: partly, note: 'Only for branches in the cluster. A local branch always starts empty', at: '#copy-modes', proof: 'Redis copy modes apply only to remote Redis branches. A local Redis branch always starts empty.' }
+      filter: { is: partly, note: 'By key pattern, only for branches in the cluster. A local branch always starts empty', at: '#copy-modes', proof: 'A local Redis branch always starts empty. Redis supports two modes: | Mode | What gets cloned | | --- | --- | | "empty" (default) | Nothing - a fresh, empty Redis instance | | "all" | Keys from the source Redis instance, optionally filtered with patterns' }
+      migrations: { is: no, at: '/sharing-the-cluster/db-branching#key-fields', proof: '(MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch' }
+      iam: { is: unknown }
+      image: { is: yes, note: 'For branches in the cluster', at: '/sharing-the-cluster/db-branching#custom-branch-image', proof: 'By default, mirrord runs each branch on the operator''s built-in image for that engine (optionally pointed at an admin-configured registry). Setting image on a branch overrides that' }
+      since: { is: text, note: '3.168.0', proof: 'Remote Redis branching requires operator 3.168.0' }
+  - name: S3
+    page: /sharing-the-cluster/db-branching/s3
+    cells:
+      where: { is: text, note: 'Provider', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'S3 | "s3" | Remote (provider)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | The bucket and its settings, with no objects' }
+      schema: { is: no, note: 'The only modes are empty and all', at: '#copy-modes', proof: '"empty" (default) | The bucket and its settings, with no objects | Apps that write their own fixtures, or source buckets too large to clone | | "all" | The settings plus the objects selected by objects' }
+      all: { is: partly, note: 'Only the latest version of each object, and some bucket settings are left out', at: '#what-gets-cloned', proof: 'Objects are copied at their latest version, with their metadata and tags.' }
+      filter: { is: yes, note: 'By object key', at: '#copy-modes', proof: 'the optional objects field is a list of regular expressions matched against object keys.' }
+      migrations: { is: no, at: '#fields-that-dont-apply', proof: 'migrations | Schema migrations run against a database server.' }
+      iam: { is: yes, note: 'AWS, always with the operator''s own cloud identity', at: '#fields-that-dont-apply', proof: 'iam_auth | The operator uses its own cloud identity for the clone' }
+      image: { is: no, at: '#fields-that-dont-apply', proof: 'version, image | There is no container to run.' }
+      since: { is: text, note: '3.208.0', proof: 'S3 branching requires operator 3.208.0' }
+  - name: turbopuffer
+    page: /sharing-the-cluster/db-branching/turbopuffer
+    cells:
+      where: { is: text, note: 'Provider', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'turbopuffer | "turbopuffer" | Remote (provider)' }
+      empty: { is: yes, at: '#copy-modes', proof: '"empty" (default) | Nothing. The branch is a fresh namespace name' }
+      schema: { is: no, note: 'The only modes are empty and all', at: '#copy-modes', proof: 'Applications that build their own index, or when the source is far too large to care about. | | "all" | An instant copy-on-write clone of the source namespace' }
+      all: { is: yes, at: '#copy-modes', proof: '"all" | An instant copy-on-write clone of the source namespace: every document and the schema.' }
+      filter: { is: no, at: '#known-limitations', proof: 'turbopuffer branches a namespace as a unit; there is no filter to copy part of one.' }
+      migrations: { is: no, proof: 'Nothing runs in the cluster, so there is no image, version, profile or migrations.' }
+      iam: { is: no, note: 'Signs in with a turbopuffer API key', at: '#source', proof: 'api_key | yes | no | The API key the operator branches and later deletes the namespace with.' }
+      image: { is: no, proof: 'Nothing runs in the cluster, so there is no image, version, profile or migrations.' }
+      since: { is: text, note: '3.212.0', proof: 'turbopuffer branching requires operator 3.212.0' }
+  - name: Generic
+    page: /sharing-the-cluster/db-branching/generic
+    cells:
+      where: { is: text, note: 'Cluster', at: '/sharing-the-cluster/db-branching#choose-your-database', proof: 'Generic (any other service, using your own image) | "generic" | Remote (k8s)' }
+      empty: { is: yes, at: '#copying-data-into-the-branch', proof: 'By default a generic branch starts empty.' }
+      schema: { is: partly, note: 'Only with a copy job from your own image', at: '#copying-data-into-the-branch', proof: 'What "copy" means - full data, schema only, a filtered subset - is entirely up to your image' }
+      all: { is: partly, note: 'Only with a copy job from your own image', at: '#copying-data-into-the-branch', proof: 'What "copy" means - full data, schema only, a filtered subset - is entirely up to your image' }
+      filter: { is: partly, note: 'Only with a copy job from your own image', at: '#copying-data-into-the-branch', proof: 'What "copy" means - full data, schema only, a filtered subset - is entirely up to your image' }
+      migrations: { is: no, at: '/sharing-the-cluster/db-branching#key-fields', proof: '(MySQL, MariaDB, CockroachDB, PostgreSQL & MSSQL only) Automatically run schema migrations on the branch' }
+      iam: { is: no, at: '#what-generic-branches-dont-do', proof: 'No IAM authentication. A single redirected port' }
+      image: { is: yes, note: 'Always needed, in your config or in an admin profile', at: '#basic-configuration', proof: '(Required unless a profile supplies it) Full image reference for the branch container, including the tag.' }
+      since: { is: text, note: '3.183.0', proof: 'Generic branching requires operator 3.183.0' }

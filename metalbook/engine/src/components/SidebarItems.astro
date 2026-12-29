@@ -1,0 +1,20 @@
+---
+import { address, holds } from '../nav';
+const { items, path } = Astro.props;
+---
+
+<ul>
+	{items.map((item) => {
+		const link = <a href={item.external ? item.href : address(item.path)} aria-current={!item.external && item.path === path ? 'page' : undefined}>{item.label}{item.isNew && <i class="mb-new"></i>}</a>;
+		return (
+			<li>
+				{item.items.length ? (
+					<details open={holds(item, path)}>
+						<summary>{link}<span class="mb-arrow" aria-hidden="true"></span></summary>
+						<Astro.self items={item.items} path={path} />
+					</details>
+				) : link}
+			</li>
+		);
+	})}
+</ul>

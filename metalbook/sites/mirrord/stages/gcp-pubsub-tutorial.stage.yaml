@@ -1,0 +1,38 @@
+# Drawn in place of gcp-pubsub-tutorial.svg on the Google Cloud Pub/Sub guide.
+like: rabbitmq-tutorial
+replaces: gcp-pubsub-tutorial.svg
+title: Two developers split one Pub/Sub subscription
+alt: Publishers publish messages to the topic orders, and its subscription orders-sub receives them. The mirrord operator reads the subscription and applies the session filters. Alice's and Bob's messages go through a temporary topic and subscription to each local consumer, and messages that match no filter go through a temporary main topic and subscription to the deployed order-consumer.
+actors:
+  sender: {label: Publishers, note: publish messages, stack: true, at: [106, 124]}
+  topic: {kind: queue, label: orders, note: topic, color: yellow, at: [114, 300], size: [200, 62], slots: 3}
+  source: {label: orders-sub, logo: null, at: [114, 446]}
+  operator: {label: mirrord forwarder, note: applies session filters}
+  a_tmp: {note: topic + sub}
+  b_tmp: {note: topic + sub}
+  c_tmp: {note: topic + sub, label: for app}
+  app: {note: order-consumer}
+arrows:
+  sender > topic: {shift: 40}
+  topic > source: {shift: 40}
+steps:
+  - title: Publish
+    say: Publishers send messages to the topic orders, and they arrive in its subscription, orders-sub.
+    send: ["sender -> topic: A", "sender -> topic: B", "sender -> topic: C", "+topic -> source: A", "topic -> source: B", "topic -> source: C"]
+  - title: Read
+    say: The forwarder of the mirrord operator reads the subscription and checks each message against the filter of every session.
+    send: ["source ~> operator: A", "source ~> operator: B", "source ~> operator: C"]
+  - title: Alice
+    say: The message with mirrord-session=alice goes to a temporary topic. Alice's local consumer reads it from the temporary subscription of that topic.
+    send: ["operator ~> a_tmp: A", "+a_tmp ~> alice: A"]
+    point: {at: a_tmp, side: top, say: "mirrord-tmp-<random> -orders-sub-sub", width: 20}
+    mark: {alice: ok}
+  - title: Bob
+    say: The message with mirrord-session=bob goes through a topic and a subscription made for Bob's session.
+    send: ["operator ~> b_tmp: B", "+b_tmp ~> bob: B"]
+    mark: {bob: ok}
+  - title: The rest
+    say: The last message matches no filter. It goes through the temporary main topic and subscription to the deployed consumer.
+    send: ["operator -> c_tmp: C", "+c_tmp -> app: C"]
+    point: {at: c_tmp, side: top, say: "mirrord-tmp-<random> -main-orders-sub-sub", width: 21}
+    mark: {alice: ok, bob: ok, app: ok}

@@ -1,0 +1,41 @@
+# Drawn in place of bullmq.svg on the BullMQ page.
+replaces: bullmq.svg
+title: How BullMQ jobs are split in Redis
+alt: A producer app adds job IDs to a BullMQ wait list in Redis. The mirrord operator takes each ID from the list, reads the job's data from its Redis hash and checks it against the users' filters. Jobs that match go to a temporary queue that Alice's local process reads, and all other jobs go to a temporary main queue that the deployed app reads.
+view: steps
+size: [980, 640]
+zones:
+  - {label: Redis, box: [184, 16, 404, 176], color: yellow}
+actors:
+  shop: {kind: service, icon: shop, label: Producer app, note: adds jobs, at: [84, 120], size: [136, 104]}
+  wait: {kind: queue, label: "bull:orders:wait", at: [278, 128], size: [160, 62], slots: 2}
+  hash: {kind: card, label: "bull:orders:<jobId>", color: yellow, lines: ["data:", '{"tenant":"x",...}'], at: [474, 112], size: [200, 98], chips: [66, 5]}
+  names: {kind: card, label: The two temporary queues in Redis, color: ink, lines: ["bull:mirrord-tmp-<session>-orders:wait", "bull:mirrord-tmp-<main>-orders:wait"], at: [786, 70], size: [360, 96]}
+  operator: {kind: router, label: mirrord operator, note: BullMQ forwarder, at: [376, 438], size: [280, 352], slots: 3, rules: [{y: 446, text: "tenant = x", color: coral, message: A}, {y: 566, text: everything else, color: teal, message: C, code: false}]}
+  session: {kind: queue, label: for Alice, note: per session, color: coral, temporary: true, at: [640, 446], size: [160, 60], slots: 2}
+  main: {kind: queue, label: main queue, note: temporary, color: teal, temporary: true, at: [640, 566], size: [160, 60], slots: 2}
+  alice: {kind: laptop, label: Alice, color: coral, at: [870, 414], size: [160, 96], note: runs mirrord exec}
+  app: {kind: app, label: Deployed app, color: teal, at: [870, 574], size: [160, 92]}
+messages:
+  A: {color: coral, means: a job for Alice}
+  C: {color: teal, means: any other job}
+  D: {label: "{}", color: yellow, means: the data of the jobs}
+steps:
+  - title: Add
+    say: The producer app adds two jobs. RPUSH puts each job ID on a list in Redis, and the job's data sits in its own hash.
+    send: ["shop -> wait: A", "shop -> wait: C"]
+  - title: Take
+    say: The mirrord operator takes the job IDs from the list with BLMOVE.
+    send: ["wait ~> operator: A", "wait ~> operator: C"]
+  - title: Look inside
+    say: HGETALL reads the data of each job. The operator checks its JSON against the users' filters.
+    send: ["hash ~> operator: D"]
+    point: {at: operator, side: left, say: "Is this job for someone's session?", width: 16, late: true}
+  - title: Sort
+    say: RPUSH adds a match to the queue of Alice's session, and every other job to the main queue.
+    send: ["operator ~> session: A", "operator -> main: C"]
+  - title: Work
+    clear: [operator]
+    say: Alice's local process and the deployed app each take their job with BLPOP. The app's queue env var was patched to name the main queue.
+    send: ["session ~> alice: A", "main -> app: C"]
+    mark: {alice: ok, app: ok}

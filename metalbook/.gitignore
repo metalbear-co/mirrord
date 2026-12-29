@@ -1,0 +1,14 @@
+# The repository ignores these lock files, but this folder is installed with npm.
+!package-lock.json
+node_modules/
+.sources/
+.cache/
+dist/
+engine/.astro/
+engine/public/
+engine/src/content/docs/
+engine/src/generated/
+old-versions-*.patch
+version-numbers-*.patch
+*.mp4
+pictures/

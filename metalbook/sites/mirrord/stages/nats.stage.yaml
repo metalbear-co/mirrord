@@ -1,0 +1,41 @@
+# Drawn in place of nats.svg on the NATS page.
+replaces: nats.svg
+title: How a NATS JetStream stream is split
+alt: Producers publish orders to the JetStream stream ORDERS. The mirrord forwarder pulls each message through the app's own durable consumer and checks it against the filter of every session. Alice's and Bob's messages go to temporary streams that only their laptops read, and every other message goes to a main stream that the deployed app reads.
+view: steps
+size: [980, 660]
+actors:
+  shop: {kind: service, icon: shop, label: Producers, note: "publish orders.*", at: [84, 82], size: [136, 104]}
+  orders: {kind: queue, label: ORDERS, note: "consumer: orders-app", at: [332, 90], size: [240, 62]}
+  setup: {kind: card, label: mirrord operator, color: violet, code: false, lines: ["Finds the names in the pod's env or a mounted file", "Creates every temporary stream", "Patches only the pods, not the Deployment", "Cleans up when a session ends"], at: [770, 86], size: [392, 134]}
+  forwarder: {kind: router, label: Forwarder, note: "run by the operator", at: [154, 411], size: [280, 454], slots: 3, rules: [{y: 360, text: "tenant=^acme$", color: coral, message: A}, {y: 476, text: "tenant=^globex$", color: sky, message: B}, {y: 592, text: no filter matched, color: teal, message: C, code: false}]}
+  alice_stream: {kind: queue, label: "mirrord-tmp-<a>-orders-app", color: coral, temporary: true, at: [510, 360], size: [250, 60], slots: 3}
+  bob_stream: {kind: queue, label: "mirrord-tmp-<b>-orders-app", color: sky, temporary: true, at: [510, 476], size: [250, 60], slots: 3}
+  main_stream: {kind: queue, label: "mirrord-tmp-main-orders-app", color: teal, temporary: true, at: [510, 592], size: [250, 60], slots: 3}
+  alice: {kind: laptop, label: Alice, color: coral, at: [850, 350], size: [170, 96]}
+  bob: {kind: laptop, label: Bob, color: sky, at: [850, 472], size: [170, 96]}
+  app: {kind: app, label: Deployed app, color: teal, at: [850, 600], size: [170, 84]}
+messages:
+  A: {color: coral, means: a message for Alice}
+  B: {color: sky, means: a message for Bob}
+  C: {color: teal, means: any other message}
+steps:
+  - title: Publish
+    say: The producers publish three messages to the stream ORDERS. This is the app's real stream, and mirrord never changes it.
+    send: ["shop -> orders: A", "shop -> orders: B", "shop -> orders: C"]
+  - title: Pull
+    say: The forwarder pulls the messages through the app's durable consumer and acknowledges them. It checks each one against the header or jq filter of every session.
+    send: ["orders ~> forwarder: A", "orders ~> forwarder: B", "orders ~> forwarder: C"]
+  - title: Alice
+    say: The first message matches Alice's filter. It goes to a stream and consumer of her own, and her local app reads it there.
+    send: ["forwarder ~> alice_stream: A", "+alice_stream ~> alice: A"]
+    point: {at: alice, side: top, say: "My env or config file now names my own stream", width: 26}
+    mark: {alice: ok}
+  - title: Bob
+    say: Bob's message takes the same kind of path to his own stream. The two sessions never see each other's messages.
+    send: ["forwarder ~> bob_stream: B", "+bob_stream ~> bob: B"]
+    mark: {bob: ok}
+  - title: The rest
+    say: A message that matches no filter goes to the main stream. The app's pods read it there, through a rewritten env var or ConfigMap copy.
+    send: ["forwarder -> main_stream: C", "+main_stream -> app: C"]
+    mark: {alice: ok, bob: ok, app: ok}

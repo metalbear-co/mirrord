@@ -1,0 +1,14 @@
+heading: With and without mirrord
+title: You fix a bug and want to see it work with real services
+above:
+  - {page: /getting-started/what-is-mirrord, heading: mirrord-for-teams}
+  - {page: /use-cases/local-development, heading: how-it-works}
+left: Without mirrord
+right: With mirrord
+rows:
+  - same: You change one line of code.
+  - ["You push it, and wait for CI to test and build it.", You run it on your machine with `mirrord exec`.]
+  - [You deploy it to staging., It talks to the services in the cluster as if it were deployed there.]
+  - ["The fix is wrong, and staging is broken for everyone.", "The fix is wrong, and staging still runs the deployed version."]
+  - ["You read logs, change the code and deploy again.", "You stop at a breakpoint, change the code and run it again."]
+result: [Every try is a deployment, Every try is a restart]
