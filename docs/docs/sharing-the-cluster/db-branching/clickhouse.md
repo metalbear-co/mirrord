@@ -60,11 +60,9 @@ A branch is a single ClickHouse server, so copied tables get the plain counterpa
 {% endhint %}
 
 {% hint style="info" %}
-From operator `3.252.0`, tables that take messages or files (Kafka, RabbitMQ, NATS, S3Queue, AzureQueue, and FileLog) are not connected to anything on the branch. So a branch never takes messages meant for the source. Such a table has no rows to copy in any mode, and neither does a dictionary.
+Some tables take messages or files: the Kafka, RabbitMQ, NATS, S3Queue, AzureQueue, and FileLog ones. On a branch created by operator `3.252.0` or later, their copies are not connected to anything, and they have no rows to copy in any mode. To test the materialized views that read such a table, insert rows into it on the branch. An insert can also set a column that the Kafka engine adds, such as `_topic`, with the setting `insert_allow_materialized_columns = 1`.
 
-To test the materialized views that read such a table, insert rows into it on the branch. An insert can also set a column that the engine adds, such as `_topic`, with the setting `insert_allow_materialized_columns = 1`.
-
-With an earlier operator, a branch with `"mode": "schema"` reads Kafka topics as one of the source's own readers and takes part of its messages. After the upgrade, delete such a branch to stop it.
+A branch created by an earlier operator with `"mode": "schema"` keeps the source's settings for these tables. It can take part of the source's messages, and rows you insert into such a table can go to the source's queue. [Destroy the branch](management.md#destroy-branches) and create it again after the upgrade.
 {% endhint %}
 
 ### Filtered Data Clone
