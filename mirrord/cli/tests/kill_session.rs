@@ -1,4 +1,5 @@
-//! `mirrord kill` on a session that only a leftover child process keeps open.
+//! `mirrord kill` on a session that a leftover child process keeps open, and on ids that only the
+//! operator knows or that nothing knows.
 //!
 //! The internal proxy and `mirrord kill` are the real binary. The test stands in for the layers,
 //! the agent and the operator.
@@ -8,7 +9,7 @@
 use std::{
     net::SocketAddr,
     path::Path,
-    process::Stdio,
+    process::{Output, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -29,6 +30,7 @@ use mirrord_intproxy_protocol::{
 };
 use mirrord_protocol::{ClientMessage, DaemonCodec, DaemonMessage};
 use mirrord_test_utils::runfile_program;
+use rstest::rstest;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -41,14 +43,14 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-/// The session's id as mirrord shows it and as the operator lists it.
+/// The session's id as mirrord shows it.
 const SESSION_ID: &str = "CD3B7898E3122F0D";
 /// The same id in the only form the operator deletes a session by.
 const SESSION_ID_DECIMAL: &str = "14788546399441137421";
 const SESSION_KEY: &str = "leftover-child";
 const API_GROUP: &str = "/apis/operator.metalbear.co/v1";
 
-/// How long the internal proxy waits without a layer before it exits.
+/// How long the internal proxy waits after its last layer disconnects before it exits.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Deletes = Arc<Mutex<Vec<String>>>;
@@ -77,27 +79,6 @@ async fn operator_request(
                         "fingerprint": "Zml4dHVyZQ=="
                     }
                 }
-            })),
-        ),
-        (Method::GET, "/namespaces/default/sessions") => (
-            StatusCode::OK,
-            Json(json!({
-                "apiVersion": "operator.metalbear.co/v1",
-                "kind": "SessionList",
-                "metadata": {},
-                "items": [{
-                    "apiVersion": "operator.metalbear.co/v1",
-                    "kind": "Session",
-                    "metadata": {"name": SESSION_ID_DECIMAL, "namespace": "default"},
-                    "spec": {"session": {
-                        "id": SESSION_ID,
-                        "key": SESSION_KEY,
-                        "duration_secs": 60,
-                        "user": "fixture",
-                        "target": "deployment/fixture",
-                        "namespace": "default"
-                    }}
-                }]
             })),
         ),
         (Method::DELETE, path) => {
@@ -156,13 +137,21 @@ fn mirrord(directory: &Path) -> Command {
     let mut command = resolve_tokio_command(runfile_program("cli/mirrord"));
     command
         .current_dir(directory)
+        .env_clear()
         .env("HOME", directory)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        // The CLI finds its layer and UI in the test's runfiles.
+        .env(
+            "RUNFILES_DIR",
+            std::env::var_os("RUNFILES_DIR").expect("Bazel sets RUNFILES_DIR"),
+        )
         .env("MIRRORD_PROGRESS_MODE", "off")
         .kill_on_drop(true);
     command
 }
 
-/// A process that runs with mirrord, with the connection its layer opens to the internal proxy.
+/// Stands in for a process that runs with mirrord, with the connection its layer opens to the
+/// internal proxy.
 struct LayerProcess {
     process: Child,
     decoder: AsyncDecoder<LocalMessage<ProxyToLayerMessage>, OwnedReadHalf>,
@@ -308,9 +297,8 @@ impl Fixture {
         }
     }
 
-    /// Runs `mirrord kill` with `selector` and returns what it printed.
-    async fn kill(&self, selector: &[&str]) -> String {
-        let output = timeout(
+    async fn kill(&self, selector: &[&str]) -> Output {
+        timeout(
             Duration::from_secs(30),
             mirrord(self.directory.path())
                 .arg("kill")
@@ -320,11 +308,15 @@ impl Fixture {
         )
         .await
         .expect("`mirrord kill` did not finish")
-        .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stderr}");
-        String::from_utf8(output.stdout).unwrap()
+        .unwrap()
     }
+}
+
+fn assert_killed(output: &Output, id: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.trim(), format!("Killed session {id}."));
 }
 
 /// A child process that outlives the process mirrord started keeps its session, since it can be a
@@ -343,8 +335,8 @@ async fn kill_ends_a_session_that_a_leftover_child_keeps_open() {
     assert!(session.intproxy.try_wait().unwrap().is_none());
     assert!(!session.agent.is_finished());
 
-    let stdout = fixture.kill(&["--key", SESSION_KEY]).await;
-    assert_eq!(stdout.trim(), format!("Killed session {SESSION_ID}."));
+    let output = fixture.kill(&["--key", SESSION_KEY]).await;
+    assert_killed(&output, SESSION_ID);
 
     timeout(Duration::from_secs(10), async {
         child.process.wait().await.unwrap();
@@ -357,13 +349,37 @@ async fn kill_ends_a_session_that_a_leftover_child_keeps_open() {
     assert_eq!(*fixture.deletes.lock().unwrap(), [SESSION_ID_DECIMAL]);
 }
 
-/// A session of another machine is known to the operator only.
+/// The operator's half works without a session on this machine, in every form that shows the id.
+#[rstest]
+#[case::as_shown(SESSION_ID)]
+#[case::lowercase("cd3b7898e3122f0d")]
+#[case::multi_cluster("mc-cd3b7898e3122f0d")]
 #[tokio::test]
-async fn kill_by_id_ends_a_session_that_only_the_operator_knows() {
+async fn kill_by_id_ends_a_session_that_only_the_operator_knows(#[case] id: &str) {
     let fixture = Fixture::start().await;
 
-    let stdout = fixture.kill(&[SESSION_ID]).await;
+    let output = fixture.kill(&[id]).await;
 
-    assert_eq!(stdout.trim(), format!("Killed session {SESSION_ID}."));
+    assert_killed(&output, id);
     assert_eq!(*fixture.deletes.lock().unwrap(), [SESSION_ID_DECIMAL]);
+}
+
+/// An id that nothing knows is an error. A UUID is never one of the operator's ids, so the
+/// operator is not asked.
+#[rstest]
+#[case::unknown_to_the_operator("1", &["1"])]
+#[case::uuid("8d3b0a52-6a0e-4b57-9c5c-0f3f6f5b8f11", &[])]
+#[tokio::test]
+async fn kill_by_an_unknown_id_fails(#[case] id: &str, #[case] deletes: &[&str]) {
+    let fixture = Fixture::start().await;
+
+    let output = fixture.kill(&[id]).await;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("no local or remote session found"),
+        "{stderr}"
+    );
+    assert_eq!(*fixture.deletes.lock().unwrap(), deletes);
 }

@@ -1,1 +1,1 @@
-Stopping a session with `mirrord kill` or in `mirrord ui` ends it: its processes stop and its connection to the cluster closes. Before, the session went on, and a child process that outlived the app could keep it and its queue splits open until someone deleted them in the cluster.
+Stopping a session with `mirrord kill` or in `mirrord ui` ends it: its processes are killed and its connection to the cluster closes. Before, the session went on, and a child process that outlived the app could keep it and its queue splits open.

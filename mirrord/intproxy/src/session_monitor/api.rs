@@ -104,8 +104,8 @@ async fn events(
 
 /// Ends the mirrord session by cancelling the token that the intproxy shuts down on.
 ///
-/// A session otherwise lasts as long as any process that runs with mirrord, so this is how a user
-/// ends one that a forgotten child process keeps open. See
+/// The intproxy does not exit on its own while a process with a layer is connected, so this is how
+/// a user ends a session that a forgotten child process keeps open. See
 /// [`IntProxy::run_with_shutdown`](crate::IntProxy::run_with_shutdown) for what happens to those
 /// processes.
 async fn kill(State(state): State<AppState>) -> impl IntoResponse {

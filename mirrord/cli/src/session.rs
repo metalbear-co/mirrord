@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    ops::Not,
     time::{Duration, SystemTime},
 };
 
@@ -174,9 +173,9 @@ async fn delete_command(
     if let Some(id) = args.id {
         let local_session = sessions
             .into_iter()
-            .find(|session| session.info.session_id == id);
+            .find(|session| session.info.session_id.eq_ignore_ascii_case(&id));
 
-        kill_local_then_remote(common, local_session, &id, args.key.as_deref()).await?;
+        kill_local_then_remote(common, local_session, &id).await?;
         println!("Killed session {id}.");
 
         return Ok(());
@@ -203,7 +202,7 @@ async fn delete_command(
     }
 
     for (session, session_id) in std::iter::zip(selected_sessions, &deleted_ids) {
-        kill_local_then_remote(common, Some(session), session_id, Some(&key)).await?;
+        kill_local_then_remote(common, Some(session), session_id).await?;
     }
 
     match &deleted_ids[..] {
@@ -424,7 +423,6 @@ async fn kill_local_then_remote(
     common: &SessionCommonArgs,
     local_session: Option<SessionConnection>,
     session_id: &str,
-    key: Option<&str>,
 ) -> Result<(), CliError> {
     let local_killed = if let Some(session) = local_session {
         session.client.kill().await.map_err(|error| {
@@ -438,7 +436,7 @@ async fn kill_local_then_remote(
         false
     };
 
-    match try_kill_remote_session(common, session_id, key).await {
+    match try_kill_remote_session(common, session_id).await {
         Ok(RemoteKillResult::Killed) => Ok(()),
         Ok(RemoteKillResult::NotFound | RemoteKillResult::Unavailable) if local_killed => Ok(()),
         Ok(RemoteKillResult::NotFound | RemoteKillResult::Unavailable) => Err(CliError::Session(
@@ -455,27 +453,11 @@ async fn kill_local_then_remote(
 async fn try_kill_remote_session(
     common: &SessionCommonArgs,
     session_id: &str,
-    key: Option<&str>,
 ) -> Result<RemoteKillResult, CliError> {
-    // The id of a session that runs without the operator is a UUID.
+    // Only a session with a hex id can be one of the operator's. Others have a UUID, or the id
+    // that the user set in `MIRRORD_SESSION_ID`.
     let Ok(id) = hex_id(session_id) else {
         return Ok(RemoteKillResult::NotFound);
-    };
-
-    match load_remote_sessions(common, key).await {
-        Ok(remote_sessions) => {
-            let listed = remote_sessions
-                .iter()
-                .filter_map(|session| session.id.as_deref())
-                .any(|listed_id| hex_id(listed_id) == Ok(id));
-
-            if listed.not() {
-                return Ok(RemoteKillResult::NotFound);
-            }
-        }
-        Err(CliError::OperatorStatusNotFound) => {}
-        Err(CliError::OperatorNotInstalled) => return Ok(RemoteKillResult::Unavailable),
-        Err(error) => return Err(error),
     };
 
     let operator_api = match operator_api_with_client_certificate(common).await? {
@@ -485,11 +467,25 @@ async fn try_kill_remote_session(
 
     let session_api: Api<SessionCrd> = Api::all(operator_api.client().clone());
 
-    // The operator lists a session under its hex id, but deletes it only by the decimal one.
-    if delete_remote_session_with_name(&session_api, &id.to_string()).await? {
-        Ok(RemoteKillResult::Killed)
-    } else {
-        Ok(RemoteKillResult::NotFound)
+    // The operator shows a session under its hex id, but deletes it only by the decimal one.
+    match session_api
+        .delete(&id.to_string(), &Default::default())
+        .await
+    {
+        Ok(_) => Ok(RemoteKillResult::Killed),
+        Err(kube::Error::Api(status))
+            if status.code == StatusCode::NOT_FOUND && status.reason.contains("parse") =>
+        {
+            Err(CliError::Session(
+                "remote session management is not supported by this operator".to_owned(),
+            ))
+        }
+        Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => {
+            Ok(RemoteKillResult::NotFound)
+        }
+        Err(error) => Err(CliError::Session(format!(
+            "failed to kill remote session `{session_id}`: {error}"
+        ))),
     }
 }
 
@@ -531,26 +527,6 @@ async fn resolve_layer_config(args: &SessionCommonArgs) -> Result<LayerConfig, C
         .override_env_opt("MIRRORD_TARGET_NAMESPACE", args.namespace.clone());
 
     crate::util::resolve_layer_config(&mut cfg_context).await
-}
-
-async fn delete_remote_session_with_name(
-    session_api: &Api<SessionCrd>,
-    session_name: &str,
-) -> Result<bool, CliError> {
-    match session_api.delete(session_name, &Default::default()).await {
-        Ok(_) => Ok(true),
-        Err(kube::Error::Api(status))
-            if status.code == StatusCode::NOT_FOUND && status.reason.contains("parse") =>
-        {
-            Err(CliError::Session(
-                "remote session management is not supported by this operator".to_owned(),
-            ))
-        }
-        Err(kube::Error::Api(status)) if status.code == StatusCode::NOT_FOUND => Ok(false),
-        Err(error) => Err(CliError::Session(format!(
-            "failed to kill remote session `{session_name}`: {error}"
-        ))),
-    }
 }
 
 fn primary_process(session: &SessionInfo) -> Option<&ProcessInfo> {
