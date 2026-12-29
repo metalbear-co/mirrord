@@ -4,7 +4,7 @@ A docs site built from the same Markdown files that GitBook uses: `docs/` and `g
 
 It's a trial. `metalbear.com/mirrord/docs` is served by GitBook, and every page here tells search engines to stay away until `published: true` is set in `sites/mirrord/metalbook.yaml`.
 
-Cloudflare Pages builds a preview for branches whose name starts with `docs-preview/`, when this folder, `docs/` or `guides/` changes, and links it on the pull request. The branch needs this folder to build. The project is in `environments/cloudflare/docs_previews.tf` of the infra repository. The address of a preview is `<branch>.mirrord-docs.pages.dev/mirrord/docs`, with a hyphen for each character of the branch name that isn't a letter or a digit. A preview shows the `docs/` and `guides/` of its own branch.
+Cloudflare Pages builds a preview for each pull request that changes this folder, and links it on the pull request. The project is in `environments/cloudflare/docs_previews.tf` of the infra repository. The address of a preview is `<branch>.mirrord-docs.pages.dev/mirrord/docs`, with a hyphen for each character of the branch name that isn't a letter or a digit. A preview shows the `docs/` and `guides/` of its own branch.
 
 ## Run it
 
