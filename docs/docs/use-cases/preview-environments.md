@@ -113,7 +113,7 @@ kubectl get previewsessions.preview.mirrord.metalbear.co <session> -n <namespace
   -o jsonpath='{.status.conditions[?(@.type=="BranchesReady")]}'
 ```
 
-`<session>` is the session name that `mirrord preview start` prints. In a multi-cluster setup, run the command on the Primary. If the Primary is not the Default cluster, the namespace is the operator's.
+`<session>` is the session name that `mirrord preview start` prints. In a multi-cluster setup, run the command on the Primary. If the Primary is not the Default cluster, `<namespace>` is the operator's, here and in the table below: the environment and its branches are both stored there.
 
 | Reason | What happened | What to do |
 | --- | --- | --- |
