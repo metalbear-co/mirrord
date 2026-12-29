@@ -87,8 +87,9 @@ closes a session someone is actively using, and it is unset by default.
 
 ```yaml
 operator:
-  ## How long a session may wait for its first client connection. Default: 180.
-  sessionSetupDeadlineSeconds: 180
+  ## How long a session may wait for its first client connection.
+  ## Default: 480, or 180 before operator `3.252.0`.
+  sessionSetupDeadlineSeconds: 480
 
   ## How long a connected session may go unused before it is closed. Default: 30.
   sessionUnusedTtlSeconds: 30
@@ -125,8 +126,9 @@ that owns them. Both go through the same two phases, so there is a matching pair
 ```yaml
 operator:
   multiCluster:
-    ## How long the session may wait for its first client connection. Default: 180.
-    sessionSetupDeadlineSeconds: 180
+    ## How long the session may wait for its first client connection.
+    ## Default: 480, or 180 before operator `3.252.0`.
+    sessionSetupDeadlineSeconds: 480
 
     ## How long it may go unused once a client has connected. Default: 60.
     sessionTtlSeconds: 60
@@ -156,7 +158,7 @@ Three values work best within these ranges:
 | Value | Range | Reason |
 | --- | --- | --- |
 | `sessionUnusedTtlSeconds` | 6 or more | Activity is recorded every 3 seconds, so a shorter TTL can lapse between two updates while the client is still connected. The Operator raises anything lower to 6. |
-| `sessionSetupDeadlineSeconds` | Above 150 with queue splitting | Queue splitting waits up to 150 seconds for the target's pods to become ready. |
+| `sessionSetupDeadlineSeconds` | Above 450 with queue splitting | Queue splitting waits up to 150 seconds for the target's pods to become ready. When the previous split of the same target is still shutting down, operator `3.252.0` or later first waits up to 300 seconds for that. Multi-cluster sessions set up one cluster after another, so use a higher value when more than two clusters split queues. Before `3.252.0`, use a value above 150. |
 | `maxSessionTimeSeconds` | Above `sessionSetupDeadlineSeconds` | A cap below the setup deadline reaches sessions before a client can connect to them. The Operator logs a warning on startup. |
 
 The unused TTL and the setup deadline cover separate phases, so they can be set independently.
