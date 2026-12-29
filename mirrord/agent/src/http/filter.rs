@@ -242,7 +242,7 @@ impl HttpFilter {
                 // at the first `true`, or a small cache of compiled filters in each worker.
                 let any_header_matches = async {
                     for header in headers.0.iter() {
-                        let verdict = match sandbox.input(header) {
+                        let verdict = match sandbox.input_renamed(header) {
                             Ok(input) => sandbox.evaluate(filter, &input).await,
                             Err(error) => Err(error),
                         };

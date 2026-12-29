@@ -66,7 +66,7 @@ impl EvaluateOnce for Sandbox {
         filter: &str,
         input: &Value,
     ) -> impl Future<Output = Result<bool, Error>> + Send {
-        let input = self.input(input);
+        let input = self.input_renamed(input);
         async move {
             let filter = self.compile(filter).await?;
             self.evaluate(&filter, &input?).await
@@ -202,13 +202,13 @@ async fn size_limits() {
     );
 
     let input = json!("a".repeat(limits.max_input_len.get() as usize));
-    let result = sandbox.input(&input);
+    let result = sandbox.input_renamed(&input);
     assert!(
         matches!(result, Err(Error::InputTooLarge { .. })),
         "{result:?}"
     );
 
-    let result = sandbox.input(&std::collections::HashMap::from([((1, 2), 3)]));
+    let result = sandbox.input_renamed(&std::collections::HashMap::from([((1, 2), 3)]));
     assert!(matches!(result, Err(Error::InvalidInput(_))), "{result:?}");
 
     let mut deep = json!(1);
@@ -224,7 +224,7 @@ async fn size_limits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn batches() {
     let sandbox = &new_sandbox();
-    let input = sandbox.input(&message()).unwrap();
+    let input = sandbox.input_renamed(&message()).unwrap();
     let mut filters = Vec::new();
     for source in [
         BENIGN,
@@ -293,7 +293,7 @@ async fn typed_inputs() {
         headers: [("x-user", "michal")].into(),
         kind: Kind::Order { id: 7 },
     };
-    let input = sandbox.input(&message).unwrap();
+    let input = sandbox.input_renamed(&message).unwrap();
     for (source, expected) in [
         (BENIGN, true),
         (".attempts > 2", true),
@@ -325,7 +325,7 @@ async fn typed_inputs() {
 #[tokio::test(flavor = "multi_thread")]
 async fn batch_split_across_requests() {
     let sandbox = &new_sandbox();
-    let input = sandbox.input(&message()).unwrap();
+    let input = sandbox.input_renamed(&message()).unwrap();
     let filters = futures_join((0..1500).map(|i| {
         let sandbox = sandbox.clone();
         async move {
@@ -367,7 +367,7 @@ async fn foreign_handles() {
     let sandbox = &new_sandbox();
     let other = &new_sandbox();
     let filter = sandbox.compile(BENIGN).await.unwrap();
-    let input = sandbox.input(&message()).unwrap();
+    let input = sandbox.input_renamed(&message()).unwrap();
     assert!(matches!(other.evaluate(&filter, &input).await, Ok(true)));
 }
 
@@ -484,7 +484,7 @@ async fn hostile_input() {
     // The same, as the input itself: parsing it kills the worker before any filter runs, so
     // every filter of the batch gets the error.
     let raw = serde_json::value::RawValue::from_string(payload).unwrap();
-    let input = sandbox.input(&raw).unwrap();
+    let input = sandbox.input_renamed(&raw).unwrap();
     let benign = sandbox.compile(BENIGN).await.unwrap();
     let always = sandbox.compile("true").await.unwrap();
     let results = sandbox.evaluate_many(&[&benign, &always], &input).await;
