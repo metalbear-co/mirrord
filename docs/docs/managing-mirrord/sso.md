@@ -237,6 +237,8 @@ From Operator `3.245.0`, on a multi-cluster Primary that is not the [Default clu
 
 The `pods/log` check runs on every `mirrord preview logs` read, not only when the preview starts. Without the grant, `mirrord preview logs` fails with `` ... may not get `pods/log` in namespace ... ``, and `mirrord preview start` prints no pod output when a preview fails. On a Primary that is its own Default cluster, previews stay in the target's namespace, and only SSO callers get the `pods/log` check.
 
+From Operator `3.252.0` on the Primary, and `3.244.0` or later on the cluster that runs the preview, a failed preview that runs on another cluster leaves no pod output in the Primary's `PreviewSession`. Its status has no `failureLogs`, and its failure message is only the first line, which says why the preview failed, for example the container and its exit code. `mirrord preview logs` prints the rest, after the check above. On an earlier Primary, a developer with a kubeconfig who may `get` the `PreviewSession` there can read the output in it. After the upgrade, the Primary removes the output from the previews it still syncs. The cluster that runs the preview keeps the output, so there grant `get` on `previewsessions`, `previews` and `previews/wake` only to people who may read the pods' logs.
+
 ## Sessions and seats
 
 From Operator `3.236.0`, an SSO login is the same person as a kubeconfig login with the same Kubernetes username, everywhere mirrord names or counts users:
