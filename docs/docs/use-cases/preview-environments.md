@@ -298,13 +298,15 @@ The preview URL works with any HTTP filter. A preview with a custom filter (a pa
 
 The link works for a preview with `feature.network.incoming.mode` set to `steal` or `mirror`. For `mirror`, this requires mirrord operator and the share-ingress chart `3.250.0` or later; with earlier versions, the target answers the link's requests. A preview with the mode set to `off` gets no link.
 
-To share the app that runs on your machine instead of a preview, see [Sharing a Local Session via a Link](../using-mirrord/share-links.md).
+To share your local application instead of a preview, see [Sharing a Local Session via a Link](../using-mirrord/share-links.md).
 
 ### How it works
 
 `mirrord-share-ingress` runs as its own Deployment and Service. It watches Preview Environments and, on each request, matches the request host to a live preview, injects `baggage: mirrord-session=<key>`, and forwards it in-cluster to the operator, which delivers it to the preview pod. Such a request never reaches the target: when the preview can't answer, the link returns an error page. This requires mirrord operator and the share-ingress chart `3.250.0` or later.
 
 Share-ingress instead forwards the request to the Service named after the preview's target when either version is earlier, or while a `mirrord exec` session [pauses the preview](#interaction-with-mirrord-exec). The operator's filtered steal at the target then routes the request to the preview pod or the `mirrord exec` session, exactly as the browser extension's header would - the operator matches the injected header in addition to the session's own filter. A request that isn't stolen gets the target's response, which includes every request to a preview that mirrors.
+
+In a [multi-cluster](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster) setup, a Primary can't deliver link requests to a preview that runs on another cluster. A share-ingress on that Primary sends a stealing preview's requests to the target's Service, and returns an error page for a mirroring preview.
 
 The Service named after the target also picks the port that the link opens: the port behind the Service port whose `targetPort` is a port the preview steals or mirrors, preferring the first port in `feature.network.incoming.ports`, or Service port `80` when it is unset. For a headless Service, share-ingress uses the container port itself. This requires mirrord operator and the share-ingress chart `3.230.0` or later. Earlier versions use the first port in `feature.network.incoming.ports`, or `80` when it is unset. Without such a Service, the link works only when it goes through the operator and the preview steals or mirrors a single port. When share-ingress can't connect to the operator or the target's Service within five seconds, the link returns a 502. To log where each request is forwarded, set the share-ingress chart's `server.logLevel` to `share_ingress=debug,mirrord=info,warn`.
 
@@ -382,7 +384,7 @@ When share-ingress forwards to the target's Service, it replaces the `Host` head
       --cert=wildcard.crt --key=wildcard.key -n mirrord
     ```
 
-5.  From version `3.250.0` of the operator and the share-ingress chart, share-ingress sends the links' requests to port `4981` of the operator. The port doesn't authenticate its callers, so allow only share-ingress to reach it, for example with a NetworkPolicy. If the two charts are installed in different namespaces, set `shareIngress.operatorUrl` in the share-ingress chart to `https://mirrord-operator.<operator namespace>.svc:4981`, and `operator.shareIngress.serviceUrl` in the operator chart to `http://mirrord-share-ingress.<share-ingress namespace>.svc`.
+5.  From version `3.250.0` of the operator and the share-ingress chart, share-ingress forwards link requests to port `4981` of the operator. The port doesn't authenticate its callers, so allow only share-ingress to reach it, for example with a NetworkPolicy. If the two charts are installed in different namespaces, set `shareIngress.operatorUrl` in the share-ingress chart to `https://mirrord-operator.<operator namespace>.svc:4981`, and `operator.shareIngress.serviceUrl` in the operator chart to `http://mirrord-share-ingress.<share-ingress namespace>.svc`.
 
 ### Stable share hosts
 
