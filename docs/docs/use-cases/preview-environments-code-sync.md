@@ -189,7 +189,7 @@ The pod compares the contents of those files, so a sync that rewrites a file wit
 
 `prepare` runs in `sync.prepare.directory`, or in the container's working directory if it isn't set.
 
-After a failed `prepare`, the next sync runs it again, even when it reverts the `triggered_by` files. The CLI and `mirrord preview status` show the output of the failed `prepare`. From Operator `3.251.1` on a multi-cluster Primary, `mirrord preview status` shows only the exit code for a preview that runs on another cluster, and `mirrord preview logs` has the output.
+After a failed `prepare`, the next sync runs it again, even when it reverts the `triggered_by` files. The CLI and `mirrord preview status` show the output of the failed `prepare`. From Operator `3.252.0` on a multi-cluster Primary, `mirrord preview status` shows only the exit code for a preview that runs on another cluster, and `mirrord preview logs` has the output.
 
 {% hint style="warning" %}
 Everything that `prepare` writes must be on the code volume, because the pod skips `prepare` after a restart when nothing changed. Files under a `remote` directory, such as `/app/node_modules`, are already on the volume. List every other path that `prepare` writes to in `sync.prepare.persist`, such as `/usr/local/lib/python3.12/site-packages`, or its files are lost when the pod restarts.
