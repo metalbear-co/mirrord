@@ -7,11 +7,13 @@
 //! client that has nothing to ask sends no header, which is how every client registered before
 //! the header existed.
 //!
-//! Only the operator-hosted sessions-manager reads the header. It looks up a task's tags itself
-//! from what the agent sends ([`AgentSubscriptionOptions::aws_batch`]), and selects tasks for a
-//! developer by matching those tags against [`AgentSelector`]. A [`Watch`] turns a developer's
-//! registration into one that receives every matching task, and with [`Watch::replace`] the
-//! developer's local process runs in place of the task's own code.
+//! Only the operator-hosted sessions-manager reads the whole header. A standalone or MetalBear
+//! Cloud one is sent only [`AgentSubscriptionOptions::suspends`], since the rest describes the
+//! customer's workload. The operator-hosted one looks up a task's tags itself from what the agent
+//! sends ([`AgentSubscriptionOptions::aws_batch`]), and selects tasks for a developer by matching
+//! those tags against [`AgentSelector`]. A [`Watch`] turns a developer's registration into one
+//! that receives every matching task, and with [`Watch::replace`] the developer's local process
+//! runs in place of the task's own code.
 
 use std::{collections::BTreeMap, fmt};
 

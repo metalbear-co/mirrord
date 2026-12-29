@@ -34,7 +34,8 @@ pub trait SessionsManagerTransport: Clone + Send + Sync + 'static {
     /// [`SUBSCRIPTION_OPTIONS_HEADER`](mirrord_sessions_manager_protocol::SUBSCRIPTION_OPTIONS_HEADER),
     /// as [`SubscriptionOptions::encode`](mirrord_sessions_manager_protocol::SubscriptionOptions::encode)
     /// produces it, or [`None`] for a registration that asks for nothing beyond its identity.
-    /// Only the operator-hosted sessions-manager reads it.
+    /// Only the operator-hosted sessions-manager reads all of it; the others read whether an agent
+    /// suspends.
     ///
     /// Called once per connection attempt, reconnects included.
     fn subscribe_assignments(
