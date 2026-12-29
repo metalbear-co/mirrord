@@ -92,6 +92,8 @@ From operator `3.250.0`, filtering can also be combined with `"mode": "empty"`, 
 - If a filter leaves out a row that a copied row references, the branch fails. Filter both tables to match.
 - If your application or its migrations create the listed tables, remove `tables` to keep starting from an empty database.
 
+From operator `3.250.0`, if a policy blocks databases of this engine by name, only plain conditions are allowed as filters. See [Row filters under a name rule](../policies.md#row-filters-under-a-name-rule).
+
 Note: Filtering is not compatible with `"mode": "all"`.
 If both are specified, mirrord ignores the `tables` configuration.
 
