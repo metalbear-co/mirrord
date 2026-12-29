@@ -454,8 +454,8 @@ async fn try_kill_remote_session(
     common: &SessionCommonArgs,
     session_id: &str,
 ) -> Result<RemoteKillResult, CliError> {
-    // Only a session with a hex id can be one of the operator's. Others have a UUID, or the id
-    // that the user set in `MIRRORD_SESSION_ID`.
+    // The operator can delete only a session with a hex id. Others have a UUID, or the id that the
+    // user set in `MIRRORD_SESSION_ID`.
     let Ok(id) = hex_id(session_id) else {
         return Ok(RemoteKillResult::NotFound);
     };

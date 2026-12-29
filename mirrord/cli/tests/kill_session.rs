@@ -349,11 +349,13 @@ async fn kill_ends_a_session_that_a_leftover_child_keeps_open() {
     assert_eq!(*fixture.deletes.lock().unwrap(), [SESSION_ID_DECIMAL]);
 }
 
-/// The operator's half works without a session on this machine, in every form that shows the id.
+/// The operator's half works without a session on this machine, in every form of the id that
+/// the operator has listed sessions under, and in lowercase.
 #[rstest]
 #[case::as_shown(SESSION_ID)]
 #[case::lowercase("cd3b7898e3122f0d")]
 #[case::multi_cluster("mc-cd3b7898e3122f0d")]
+#[case::multi_cluster_copy("mc-copy-cd3b7898e3122f0d")]
 #[tokio::test]
 async fn kill_by_id_ends_a_session_that_only_the_operator_knows(#[case] id: &str) {
     let fixture = Fixture::start().await;
@@ -364,8 +366,8 @@ async fn kill_by_id_ends_a_session_that_only_the_operator_knows(#[case] id: &str
     assert_eq!(*fixture.deletes.lock().unwrap(), [SESSION_ID_DECIMAL]);
 }
 
-/// An id that nothing knows is an error. A UUID is never one of the operator's ids, so the
-/// operator is not asked.
+/// An id that nothing knows is an error. The operator cannot delete a session by a UUID, so it is
+/// not asked for one.
 #[rstest]
 #[case::unknown_to_the_operator("1", &["1"])]
 #[case::uuid("8d3b0a52-6a0e-4b57-9c5c-0f3f6f5b8f11", &[])]
