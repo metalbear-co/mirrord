@@ -147,6 +147,7 @@ it on every other cluster.
 | Symptom | Value to raise |
 | --- | --- |
 | Sessions fail while starting, with `Session not found` or `is being deleted` | `sessionSetupDeadlineSeconds` |
+| Sessions fail while starting, with `the previous queue split of this target is still being shut down after 300 seconds` | None. The target's old pods took too long to stop, so try again once they are gone. |
 | Sessions drop for clients on slow or unreliable networks | `sessionUnusedTtlSeconds` |
 | Sessions drop mid-use, with `Layer Communication Timeout` in the Operator log | `communicationTimeoutMillis` |
 
@@ -158,8 +159,12 @@ Three values work best within these ranges:
 | Value | Range | Reason |
 | --- | --- | --- |
 | `sessionUnusedTtlSeconds` | 6 or more | Activity is recorded every 3 seconds, so a shorter TTL can lapse between two updates while the client is still connected. The Operator raises anything lower to 6. |
-| `sessionSetupDeadlineSeconds` | Above 450 with queue splitting | Queue splitting waits up to 150 seconds for the target's pods to become ready. When the previous split of the same target is still shutting down, operator `3.252.0` or later first waits up to 300 seconds for that. Multi-cluster sessions set up one cluster after another, so use a higher value when more than two clusters split queues. Before `3.252.0`, use a value above 150. |
+| `sessionSetupDeadlineSeconds` | 480 or more with queue splitting in multi-cluster | A split may take 150 seconds to start, after waiting up to 300 seconds for the previous split of the same target to shut down. |
 | `maxSessionTimeSeconds` | Above `sessionSetupDeadlineSeconds` | A cap below the setup deadline reaches sessions before a client can connect to them. The Operator logs a warning on startup. |
+
+Clusters are set up one after another, so use a higher setup deadline when sessions split queues on
+more than two clusters, or when copied pods are slow to start. Before operator `3.252.0`, a split
+didn't wait for the previous one, and the setup deadline only had to be above 150.
 
 The unused TTL and the setup deadline cover separate phases, so they can be set independently.
 
