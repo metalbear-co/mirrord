@@ -56,7 +56,7 @@ Copying large datasets can significantly increase branch creation time and stora
 {% endhint %}
 
 {% hint style="info" %}
-A branch is a single ClickHouse server, so copied tables get the plain counterpart of a replicated engine, with the engine's own arguments kept: `ReplicatedReplacingMergeTree` becomes `ReplacingMergeTree`, as does `SharedReplacingMergeTree`, one of the `Shared*` engines ClickHouse Cloud gives every MergeTree table. Branching a ClickHouse Cloud database requires mirrord operator `3.235.0` or later. Migrations your application runs against a branch must name the plain engines too.
+A branch is a single ClickHouse server, so copied tables get the plain counterpart of a replicated engine, with the engine's own arguments kept: `ReplicatedReplacingMergeTree` becomes `ReplacingMergeTree`, as does `SharedReplacingMergeTree`, one of the `Shared*` engines ClickHouse Cloud gives every MergeTree table. Branching a ClickHouse Cloud database requires mirrord operator `3.235.0` or later. Migrations that run against a branch, by your application or with [`migrations`](migrations.md#clickhouse), must name the plain engines too.
 {% endhint %}
 
 {% hint style="info" %}

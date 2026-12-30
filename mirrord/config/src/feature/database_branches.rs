@@ -495,7 +495,8 @@ impl IamAuthConfig {
 /// ```
 ///
 /// Every entry, with the `orders-pg` entry running these migrations instead of its own (any
-/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)):
+/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations) that the
+/// entry's database runs):
 /// ```json
 /// {
 ///   "feature": {
@@ -508,7 +509,8 @@ impl IamAuthConfig {
 /// ```
 ///
 /// When the workload has exactly one SQL entry, `migrations` can be the migrations object
-/// itself, without the entry id:
+/// itself, without the entry id. ClickHouse entries count only when the workload has no other SQL
+/// entry:
 /// ```json
 /// {
 ///   "feature": {
@@ -1040,13 +1042,13 @@ pub enum TargetPodNeed {
 macro_rules! sql_migrations_slot {
     ($config:expr, $($borrow:tt)+) => {
         match $config {
+            DatabaseBranchConfig::Clickhouse(cfg) => Some($($borrow)+ cfg.migrations),
             DatabaseBranchConfig::Cockroachdb(cfg) => Some($($borrow)+ cfg.migrations),
             DatabaseBranchConfig::Mariadb(cfg) => Some($($borrow)+ cfg.migrations),
             DatabaseBranchConfig::Mssql(cfg) => Some($($borrow)+ cfg.migrations),
             DatabaseBranchConfig::Mysql(cfg) => Some($($borrow)+ cfg.migrations),
             DatabaseBranchConfig::Pg(cfg) => Some($($borrow)+ cfg.migrations),
-            DatabaseBranchConfig::Clickhouse(_)
-            | DatabaseBranchConfig::Dynamodb(_)
+            DatabaseBranchConfig::Dynamodb(_)
             | DatabaseBranchConfig::Generic(_)
             | DatabaseBranchConfig::Mongodb(_)
             | DatabaseBranchConfig::Redis(_)
@@ -1174,10 +1176,23 @@ impl DatabaseBranchConfig {
 
     /// Checks [`Self::migrations`] against the branch's database, as config verification does.
     pub fn verify_migrations(&self) -> Result<(), ConfigError> {
-        match self.migrations().zip(self.database()) {
-            Some((migrations, database)) => migrations.verify(database),
-            None => Ok(()),
+        let Some((migrations, database)) = self.migrations().zip(self.database()) else {
+            return Ok(());
+        };
+
+        // Neither Flyway nor Liquibase connects to ClickHouse without a community plugin, which
+        // the operator's default images don't carry.
+        if matches!(self, Self::Clickhouse(_))
+            && !matches!(migrations, SqlBranchMigrationsConfig::Container { .. })
+        {
+            return Err(ConfigError::Conflict(
+                "`feature.db_branches[].migrations` on a ClickHouse branch supports only \
+                 `flavor: container`. Set it, with an `image` that runs your migration tool."
+                    .to_owned(),
+            ));
         }
+
+        migrations.verify(database)
     }
 
     /// Verifies the field groups this branch shares with the others. Flavors with rules of
@@ -2017,10 +2032,11 @@ impl ConnectionParamsVars {
 /// { "params": { "password": { "aws_secrets_manager": "db-creds", "value_selector": ".password" } } }
 /// ```
 ///
-/// #### feature.db_branches[].migrations (type: cockroachdb, mariadb, mssql, mysql, pg) {#feature-db_branches-sql-migrations}
+/// #### feature.db_branches[].migrations (SQL types) {#feature-db_branches-sql-migrations}
 ///
-/// Schema migrations to run on the branch after it is created. The `flavor` field selects how
-/// they run.
+/// Schema migrations to run on the branch after it is created, for `type` `clickhouse`,
+/// `cockroachdb`, `mariadb`, `mssql`, `mysql` and `pg`. The `flavor` field selects how they run.
+/// ClickHouse branches take only `container`.
 ///
 /// [Flyway](https://documentation.red-gate.com/flyway) with a local migrations directory:
 ///
@@ -2105,7 +2121,8 @@ impl ConnectionParamsVars {
 /// - `env`: extra environment variables. The operator injects the branch connection as
 ///   `MIRRORD_DB_HOST`, `MIRRORD_DB_PORT`, `MIRRORD_DB_USER`, `MIRRORD_DB_PASSWORD`, and
 ///   `MIRRORD_DB_NAME`; `env` values (and `command`/`args`) can reference them with Kubernetes
-///   `$(VAR)` expansion.
+///   `$(VAR)` expansion. On ClickHouse, `MIRRORD_DB_PORT` is the native protocol's port, `9000`. A
+///   tool that uses the HTTP interface connects to port `8123` of the same host.
 ///
 /// Requires [`name`](#feature-db_branches-sql-name) to be set.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize, EnumDiscriminants)]

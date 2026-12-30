@@ -761,8 +761,9 @@ pub struct ServiceConfig {
     /// Migrations that replace those of the service's DB branches, keyed by the id of the
     /// `dbBranches` entry on the workload's `MirrordSplitConfig`. Each value takes the shape of
     /// [`feature.db_branches[].migrations`](https://metalbear.com/mirrord/docs/config/options#feature-db_branches-sql-migrations),
-    /// in any flavor, and a relative `path` is resolved against the directory that contains
-    /// `mirrord-up.yaml`. Entries without a key here keep their own `migrations`. For example:
+    /// in any flavor the entry's database runs, and a relative `path` is resolved against the
+    /// directory that contains `mirrord-up.yaml`. Entries without a key here keep their own
+    /// `migrations`. For example:
     ///
     /// ```yaml
     /// migrations:
@@ -772,19 +773,20 @@ pub struct ServiceConfig {
     /// ```
     ///
     /// When the workload has exactly one SQL entry, the value can be the migrations object
-    /// itself, without the entry id. A key that names no entry of the workload, an entry whose
-    /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
-    /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
-    /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Services that share a branch start together and can set different migrations,
-    /// and each session waits for a run of its own. A failed run fails the whole branch, and every
-    /// service still waiting for it, when it is the run that completes the branch's creation or a
-    /// run that was going, or set, while the branch's database pod was being replaced. With an
-    /// operator older than `3.242.0`, a set that had already failed does so too once that pod is
-    /// replaced. A `config_patch` that sets
-    /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
-    /// with a message, when the service requests no DB branches, when its `config_patch` defines
-    /// `feature.db_branches` inline, and when the request sets `migrations` itself.
+    /// itself, without the entry id. ClickHouse entries count only when the workload has no other
+    /// SQL entry. A key that names no entry of the workload, an entry whose database runs no
+    /// migrations, a `path` that can't be uploaded, or `migrations` on a workload without
+    /// `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync` before any
+    /// service starts. The entry must set `name`, the database the migrations run against.
+    /// Services that share a branch start together and can set different migrations, and each
+    /// session waits for a run of its own. A failed run fails the whole branch, and every service
+    /// still waiting for it, when it is the run that completes the branch's creation or a run that
+    /// was going, or set, while the branch's database pod was being replaced. With an operator
+    /// older than `3.242.0`, a set that had already failed does so too once that pod is replaced.
+    /// A `config_patch` that sets `feature.db_branches` to `"*"` or a list of entry ids gets these
+    /// migrations too. Ignored, with a message, when the service requests no DB branches, when its
+    /// `config_patch` defines `feature.db_branches` inline, and when the request sets `migrations`
+    /// itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-mirrord-plan" = mirrord_config::plan::Plan::Team))]
     pub(crate) migrations: Option<SplitConfigMigrations>,
