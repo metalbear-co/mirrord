@@ -118,6 +118,21 @@ If private networking is enabled, it is likely due to firewall rules blocking th
 
 mirrord reports `mirrord operator was not found in the cluster.`, or, when your configuration sets `operator: true`, `finding operator failed with ApiError: service unavailable`. If the cluster uses an overlay CNI such as Calico, the API server can't reach the IP addresses of pods, so it can't reach the Operator. To check, run `kubectl describe apiservice v1.operator.metalbear.co`. In this case, the APIService's `Available` condition is `False`, with the reason `FailedDiscoveryCheck` and a message that includes `Address is not allowed`. To fix this, run the Operator on the host network, as [EKS with an overlay CNI](../managing-mirrord/operator.md#eks-with-an-overlay-cni) describes.
 
+## mirrord reports `The operator couldn't start or connect to the agent`
+
+The Operator failed to start the session's agent, or to connect to it, and mirrord shows the Operator's reason. While mirrord waits for the agent, it prints a warning for each pod whose agent fails:
+
+```
+The operator couldn't start or connect to the agent for pod/my-namespace/my-app-7d4b9c6f5-x2k8q/my-app, and keeps trying: <reason>
+```
+
+The Operator keeps trying, so the session still starts if the problem goes away in time. Otherwise, mirrord exits with the same message and reason, followed by a timeout such as `exceeded configured communication time limit`. The fix depends on the reason, and usually needs a cluster admin:
+
+* An admission policy denies the agent pod. The reason names the policy, for example `pods "mirrord-agent-b7x2k" is forbidden: ValidatingAdmissionPolicy 'restrict-pods' with binding 'restrict-pods' denied request: ...`. Change the policy to allow the agent pods, which have the label `operator.metalbear.co/type=agent` and [run in the Operator's namespace](../managing-mirrord/node-upgrades.md#agent-pods-and-nodes) by default. [Security](../managing-mirrord/security.md#im-a-security-engineer-evaluating-mirrord-for-teams-what-do-i-need-to-know) lists the capabilities and policy exclusions that agents need.
+* The cluster can't pull the agent image. The reason contains the Kubernetes error, such as `ErrImagePull`, `ImagePullBackOff`, or `ErrImageNeverPull`. Make sure that the cluster's nodes can pull the image. If you use an internal registry, it must have the agent image version that your Operator uses, as [Operator and agent images](../managing-mirrord/operator.md#operator-and-agent-images) describes. If the registry needs credentials, set `operator.imagePullSecrets` in the Operator's Helm values, which also applies to agent pods.
+
+To see the reason, you need mirrord CLI `3.298.0` or later and Operator `3.245.0` or later. If either is older, you see only the timeout, so upgrade it. Sessions that use `copy_target` and multi-cluster sessions also show only the timeout. For those, look for `Failed to spawn an agent` in the [Operator's logs](collecting-logs.md#operator), on the target's cluster.
+
 ## My local process encounters unexpected certificate validation errors
 
 When running processes locally versus in a container within Kubernetes, some languages handle certificate validation differently. For instance, a Go application on macOS will use the macOS Keychain for certificate validation, whereas the same application in a container will use different API calls. This discrepancy can lead to unexpected certificate validation errors when using tools like mirrord.
