@@ -148,19 +148,26 @@ fn replace_migrations(
 }
 
 /// The id of the only entry of `response` whose database supports migrations, the one
-/// `migrations` without an entry id apply to. `by_ids` is whether the session asked for a list of
-/// ids, so `response` holds only those.
+/// `migrations` without an entry id apply to. A ClickHouse entry counts only when there is no
+/// other, so that adding one to a workload leaves the migrations of its SQL database where they
+/// are. `by_ids` is whether the session asked for a list of ids, so `response` holds only those.
 fn only_sql_entry<'a>(
     response: &'a ResolveSplitConfigDbBranchesResponse,
     configs: &[DatabaseBranchConfig],
     by_ids: bool,
 ) -> Result<&'a str, OperatorApiError> {
-    let sql = response
+    let (clickhouse, other) = response
         .entries
         .iter()
         .zip(configs)
         .filter(|(_, config)| config.supports_migrations())
-        .map(|(entry, _)| entry.id.as_str())
+        .map(|(entry, config)| (entry.id.as_str(), config))
+        .partition::<Vec<_>, _>(|(_, config)| {
+            matches!(config, DatabaseBranchConfig::Clickhouse(_))
+        });
+    let sql = if other.is_empty() { clickhouse } else { other }
+        .into_iter()
+        .map(|(id, _)| id)
         .collect::<Vec<_>>();
     let holder = if by_ids {
         "the requested entries hold".to_owned()
