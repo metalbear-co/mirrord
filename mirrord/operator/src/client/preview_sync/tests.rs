@@ -1,4 +1,5 @@
 #[cfg(unix)]
+use flate2::Compression;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -58,6 +59,7 @@ fn pack_listing(listing: &TreeListing, index: u32, local: &Path) -> io::Result<P
         &listing.paths,
         listing.rules.snapshot(),
         Vec::new(),
+        Compression::fast(),
     )
 }
 

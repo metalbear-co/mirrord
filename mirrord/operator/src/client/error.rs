@@ -9,7 +9,7 @@ use tower::retry::backoff::InvalidBackoff;
 
 use crate::{
     client::access::OperatorAccessError,
-    crd::{NewOperatorFeature, kube_target::UnknownTargetType},
+    crd::{NewOperatorFeature, kube_target::UnknownTargetType, preview::PreviewSyncConfigError},
     types::PaidFeatureGate,
 };
 
@@ -253,6 +253,22 @@ pub enum OperatorApiError {
         size: usize,
         limit: usize,
     },
+
+    #[error(
+        "the upload of `migrations.path` {path} is {size} bytes compressed, over the limit of \
+         {limit}; leave out what the migrations don't import with `migrations.ignore` (largest, \
+         uncompressed: {largest})"
+    )]
+    MigrationsUploadTooLarge {
+        path: String,
+        size: usize,
+        limit: usize,
+        /// The largest files and directories of the upload with their sizes.
+        largest: String,
+    },
+
+    #[error(transparent)]
+    MigrationsRemote(#[from] PreviewSyncConfigError),
 }
 
 impl OperatorApiError {

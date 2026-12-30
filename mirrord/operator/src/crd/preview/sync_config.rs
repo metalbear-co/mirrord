@@ -8,9 +8,9 @@ use thiserror::Error;
 #[cfg(test)]
 mod tests;
 
-/// The paths at which the operator mounts its own volumes into a preview pod that syncs code. No
-/// `remote` or `prepare.persist` path may lie under one, because the two mounts would hide each
-/// other.
+/// The paths at which the operator mounts its own volumes into a pod that gets local code, which is
+/// a preview pod that syncs code or the pod of a migration with an upload. No `remote` or
+/// `prepare.persist` path may lie under one, because the two mounts would hide each other.
 pub const RESERVED_SYNC_PATHS: [&str; 4] = [
     "/mirrord",
     "/mirrord-state",
@@ -139,8 +139,7 @@ pub enum PreviewSyncConfigError {
     Root { option: &'static str },
 
     #[error(
-        "the `{option}` path `{path}` lies under `{reserved}`, which the preview pod uses for code \
-         sync"
+        "the `{option}` path `{path}` lies under `{reserved}`, where mirrord mounts its own volumes"
     )]
     Reserved {
         option: &'static str,
@@ -209,22 +208,7 @@ impl PreviewSyncConfig {
         let mut checked: Vec<(&'static str, &str, Vec<&str>)> = Vec::new();
 
         for (option, path) in mounts {
-            let path_components = components(option, path)?;
-
-            if path_components.is_empty() {
-                return Err(PreviewSyncConfigError::Root { option });
-            }
-
-            if let Some(reserved) = RESERVED_SYNC_PATHS.into_iter().find(|reserved| {
-                path.strip_prefix(reserved)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            }) {
-                return Err(PreviewSyncConfigError::Reserved {
-                    option,
-                    path: path.to_owned(),
-                    reserved,
-                });
-            }
+            let path_components = check_directory(option, path)?;
 
             if let Some((first_option, first, _)) =
                 checked.iter().find(|(_, _, other_components)| {
@@ -255,6 +239,32 @@ impl PreviewSyncConfig {
 
         Ok(())
     }
+}
+
+/// Checks `path`, a container directory that uploaded files replace, and returns its
+/// [`components`]. It can't be the root, or lie under a [`RESERVED_SYNC_PATHS`] path.
+pub fn check_directory<'a>(
+    option: &'static str,
+    path: &'a str,
+) -> Result<Vec<&'a str>, PreviewSyncConfigError> {
+    let path_components = components(option, path)?;
+
+    if path_components.is_empty() {
+        return Err(PreviewSyncConfigError::Root { option });
+    }
+
+    if let Some(reserved) = RESERVED_SYNC_PATHS.into_iter().find(|reserved| {
+        path.strip_prefix(reserved)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }) {
+        return Err(PreviewSyncConfigError::Reserved {
+            option,
+            path: path.to_owned(),
+            reserved,
+        });
+    }
+
+    Ok(path_components)
 }
 
 /// The components of the absolute container `path`, which is a path of the `option` setting.

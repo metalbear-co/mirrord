@@ -25,8 +25,8 @@ use tokio_tungstenite::{
 
 use crate::sync::{
     EntryPlan, MAX_DATA_CHUNK_BYTES, MAX_MANIFEST_CHUNK_BYTES, MAX_RULES_BYTES, ManifestKind,
-    ManifestPath, PushMode, RejectReason, SidecarState, SupervisorReport, SyncFrame, UnpairReason,
-    chunked,
+    ManifestPath, PushMode, RejectReason, SidecarState, SupervisorReport, SyncFrame, TreeUpload,
+    UnpairReason, chunked,
     rules::{IgnoreRules, IgnoreSnapshot, IgnoreSource, join_relative},
     wanted_path_frame_cost,
 };
@@ -549,7 +549,51 @@ impl TreeListing {
             .iter()
             .filter(|listed| wanted.contains(&join_relative(b"", &listed.path)));
 
-        pack_paths(index, local, paths, self.rules.snapshot(), Vec::new())
+        pack_paths(
+            index,
+            local,
+            paths,
+            self.rules.snapshot(),
+            Vec::new(),
+            Compression::fast(),
+        )
+    }
+
+    /// Packs the whole listed tree under `local` into an upload that a container unpacks once.
+    /// The same tree and rules always give the same bytes. It must fit in
+    /// [`TreeUpload::MAX_BYTES`], so it takes the best compression.
+    pub fn pack_upload(&self, local: &Path) -> io::Result<TreeUpload> {
+        let PackedEntry { plan, archive, .. } = pack_paths(
+            0,
+            local,
+            &self.paths,
+            self.rules.snapshot(),
+            Vec::new(),
+            Compression::best(),
+        )?;
+
+        Ok(TreeUpload { plan, archive })
+    }
+
+    /// The size of the listed files under each file or directory directly in `local`, largest
+    /// first, for a message about a tree that is too large.
+    pub fn sizes(&self, local: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+        let mut sizes = BTreeMap::<PathBuf, u64>::new();
+        for listed in self
+            .paths
+            .iter()
+            .filter(|listed| listed.file_type.is_file())
+        {
+            let source = local.join(&listed.path);
+            let size = fs::symlink_metadata(&source).map_err(at(&source))?.len();
+            *sizes
+                .entry(listed.path.iter().take(1).collect())
+                .or_default() += size;
+        }
+
+        let mut sizes = sizes.into_iter().collect::<Vec<_>>();
+        sizes.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+        Ok(sizes)
     }
 }
 
@@ -654,7 +698,15 @@ pub fn pack_changes(
         return Ok(None);
     }
 
-    pack_paths(index, local, &paths, rules.snapshot(), deleted).map(Some)
+    pack_paths(
+        index,
+        local,
+        &paths,
+        rules.snapshot(),
+        deleted,
+        Compression::fast(),
+    )
+    .map(Some)
 }
 
 /// Packs `paths`, listed under `local`, into the gzip-compressed tar stream of entry `index`,
@@ -669,8 +721,9 @@ fn pack_paths<'a>(
     paths: impl IntoIterator<Item = &'a ListedPath>,
     snapshot: &IgnoreSnapshot,
     deleted: Vec<Vec<u8>>,
+    compression: Compression,
 ) -> io::Result<PackedEntry> {
-    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), compression));
     let mut files = 0;
     let mut directories = 0;
     let mut bytes = 0;

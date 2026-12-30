@@ -224,6 +224,29 @@ pub enum SqlBranchMigrationsConfig {
     Container {
         /// Full image reference for the migration container, including the tag.
         image: String,
+        /// Local directory to upload into the container before `command` runs, for running the
+        /// migrations of the working tree in an image that was built earlier. Requires `remote`.
+        ///
+        /// The upload leaves out `.git`, `.jj`, the paths that git ignores, `.env` and `.env.*`
+        /// files, and the paths of `ignore`. It can be at most 1 MiB compressed.
+        ///
+        /// A relative path is resolved against the directory the session runs in. For a `mirrord
+        /// up` service that is its `run.directory` when set. `mirrord preview up` and `mirrord
+        /// preview sync` don't use `run`, so there it is the directory they are run from. In
+        /// `services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory
+        /// of that file instead.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<PathBuf>,
+        /// Absolute path in the container that holds the uploaded directory, e.g. `/app`. It
+        /// becomes a mirror of `path`: what the image has there is gone, except at the paths that
+        /// the upload leaves out, such as an ignored `.venv`. Requires `path`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<String>,
+        /// More paths that the upload leaves out, written as the lines of a `.gitignore` in
+        /// `path`, e.g. `tests/`. They take precedence over the other rules, so a `!` line uploads
+        /// a file that they leave out, e.g. `!.env`. Requires `path`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ignore: Vec<String>,
         /// Entrypoint command override for the migration container.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<Vec<String>>,
@@ -241,16 +264,18 @@ impl SqlBranchMigrationsConfig {
     /// The local directory of the migration files, for the flavors that read one.
     pub fn path(&self) -> Option<&Path> {
         match self {
-            Self::Flyway { path, .. } | Self::Liquibase { path, .. } => path.as_deref(),
-            Self::Container { .. } => None,
+            Self::Flyway { path, .. }
+            | Self::Liquibase { path, .. }
+            | Self::Container { path, .. } => path.as_deref(),
         }
     }
 
     /// [`Self::path`], for resolving it against another directory.
     pub fn path_mut(&mut self) -> Option<&mut PathBuf> {
         match self {
-            Self::Flyway { path, .. } | Self::Liquibase { path, .. } => path.as_mut(),
-            Self::Container { .. } => None,
+            Self::Flyway { path, .. }
+            | Self::Liquibase { path, .. }
+            | Self::Container { path, .. } => path.as_mut(),
         }
     }
 
@@ -274,6 +299,29 @@ impl SqlBranchMigrationsConfig {
                 search_path,
                 ..
             } => Self::verify_file_source("liquibase", "search_path", path, image, search_path),
+
+            Self::Container {
+                path: Some(_),
+                remote: None,
+                ..
+            } => Err(ConfigError::Conflict(
+                "`feature.db_branches[].migrations.path` with `flavor: container` needs \
+                 `feature.db_branches[].migrations.remote`, the absolute path in the container \
+                 that holds the uploaded directory."
+                    .to_owned(),
+            )),
+
+            Self::Container {
+                path: None,
+                remote,
+                ignore,
+                ..
+            } if remote.is_some() || !ignore.is_empty() => Err(ConfigError::Conflict(
+                "`feature.db_branches[].migrations.remote` and \
+                 `feature.db_branches[].migrations.ignore` describe an upload, so they require \
+                 `feature.db_branches[].migrations.path`, the local directory to upload."
+                    .to_owned(),
+            )),
 
             Self::Container { .. } => Ok(()),
         }
@@ -1301,6 +1349,15 @@ impl DatabaseBranchConfig {
         )
     }
 
+    /// True when this branch uploads a local directory into a `container` migration. The CLI uses
+    /// it to refuse the config on an operator that predates the upload.
+    pub fn uploads_container_migrations(&self) -> bool {
+        matches!(
+            self.migrations(),
+            Some(SqlBranchMigrationsConfig::Container { path: Some(_), .. })
+        )
+    }
+
     /// True when this branch's connection params declare a `url` base. The CLI uses it to
     /// refuse the config on an operator that predates the param.
     pub fn uses_url_param(&self) -> bool {
@@ -2106,6 +2163,32 @@ impl ConnectionParamsVars {
 ///   `MIRRORD_DB_HOST`, `MIRRORD_DB_PORT`, `MIRRORD_DB_USER`, `MIRRORD_DB_PASSWORD`, and
 ///   `MIRRORD_DB_NAME`; `env` values (and `command`/`args`) can reference them with Kubernetes
 ///   `$(VAR)` expansion.
+///
+/// The same flavor with a local directory uploaded into the image first, for migrations that
+/// import the service's code (e.g. Alembic), so a change needs no new image. Needs operator
+/// `3.253.0` and mirrord `3.302.0` or later:
+///
+/// ```json
+/// {
+///   "migrations": {
+///     "flavor": "container",
+///     "image": "registry.example.com/my-app:dev",
+///     "path": ".",
+///     "remote": "/app",
+///     "ignore": ["tests/"],
+///     "command": ["alembic", "upgrade", "head"]
+///   }
+/// }
+/// ```
+///
+/// - `path`: local directory to upload, resolved relative to the working directory. The upload
+///   leaves out `.git`, `.jj`, the paths that git ignores, and `.env` and `.env.*` files, and can
+///   be at most 1 MiB compressed.
+/// - `remote`: absolute path in the container that holds the uploaded directory. It becomes a
+///   mirror of `path`: what the image has there is gone, except at the paths that the upload leaves
+///   out, such as an ignored `.venv`.
+/// - `ignore`: more paths to leave out, as the lines of a `.gitignore` in `path`. A `!` line
+///   uploads a file that the other rules leave out.
 ///
 /// Requires [`name`](#feature-db_branches-sql-name) to be set.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize, EnumDiscriminants)]
@@ -5004,6 +5087,9 @@ mod tests {
                 config,
                 SqlBranchMigrationsConfig::Container {
                     image: "example.com/app:1".to_owned(),
+                    path: None,
+                    remote: None,
+                    ignore: Vec::new(),
                     command: Some(vec!["./db_setup.sh".to_owned()]),
                     args: None,
                     env: BTreeMap::from([("SNAPSHOT_JOB".to_owned(), "true".to_owned())]),
@@ -5278,6 +5364,9 @@ mod tests {
         let ids = SplitConfigDbBranches::Ids(vec!["orders-pg".to_owned()]);
         let migrations = SplitConfigMigrations::Only(SqlBranchMigrationsConfig::Container {
             image: "example.com/migrate:1".to_owned(),
+            path: None,
+            remote: None,
+            ignore: Vec::new(),
             command: None,
             args: None,
             env: BTreeMap::new(),

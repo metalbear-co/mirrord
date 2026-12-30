@@ -1694,6 +1694,17 @@ where
                 .require_feature(NewOperatorFeature::LiquibaseMigrations)?;
         }
 
+        if layer_config
+            .feature
+            .db_branches
+            .iter()
+            .any(DatabaseBranchConfig::uploads_container_migrations)
+        {
+            self.operator
+                .spec
+                .require_feature(NewOperatorFeature::ContainerMigrationsUpload)?;
+        }
+
         let use_unified_crd = self
             .operator
             .spec

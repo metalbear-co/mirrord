@@ -972,6 +972,11 @@ fn migrations_spec_section(branch: &BranchDatabase) -> Vec<Line<'static>> {
             lines.push(field(2, "Flavor", "Container".to_owned(), Style::default()));
             lines.push(field(2, "Image", image.clone(), Style::default()));
         }
+        MigrationsSpec::ContainerUpload { image, remote, .. } => {
+            lines.push(field(2, "Flavor", "Container".to_owned(), Style::default()));
+            lines.push(field(2, "Image", image.clone(), Style::default()));
+            lines.push(field(2, "Uploaded to", remote.clone(), Style::default()));
+        }
     }
     lines
 }

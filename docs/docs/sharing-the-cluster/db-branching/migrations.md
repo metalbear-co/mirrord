@@ -26,6 +26,7 @@ Minimum versions per capability:
 | Liquibase migrations (`liquibase` flavor) | `3.257.0` | `3.207.0` | `3.207.0` |
 | Each session waits for its own migrations on a shared ready branch | `3.295.0` | `3.182.0` | `3.182.0` |
 | One migration Job at a time per branch | `3.230.0` | `3.242.0` | `3.242.0` |
+| Local code in a `container` migration (`path`, `remote`) | `3.302.0` | `3.253.0` | `3.253.0` |
 {% endhint %}
 
 ## How it works
@@ -67,6 +68,7 @@ The `flavor` field selects what the Job runs. Pick by where your migrations live
 | Liquibase changelogs in the repository you're working in | `flavor: liquibase` with `path` |
 | Liquibase changelogs baked into an image your CI publishes | `flavor: liquibase` with `image` + `search_path` |
 | Part of your app's own tooling (a migration script or framework CLI baked into the image) | `flavor: container` |
+| Run by your app's own tooling, and import code from the repository you're working in (for example Alembic) | `flavor: container` with `path` + `remote` |
 
 Using `migrations` requires the branch's `name` field to be set.
 
@@ -233,13 +235,16 @@ Set `"flavor": "container"` to run your own image as the migration Job. This is 
 | Field | Description |
 | --- | --- |
 | `image` | Full image reference for the migration container, including the tag. |
+| `path` | *(Optional)* Local directory to upload into the container before `command` runs. Resolved like the [Flyway `path`](#flyway-migrations). Requires `remote`. See [Running your local code](#running-your-local-code). |
+| `remote` | *(Optional)* Absolute path in the container that holds the uploaded directory. Requires `path`. |
+| `ignore` | *(Optional)* More paths to leave out of the upload, as the lines of a `.gitignore` file in `path`. Requires `path`. |
 | `command` | *(Optional)* Entrypoint command override. When unset, the image's own entrypoint runs. |
 | `args` | *(Optional)* Entrypoint args override. |
 | `env` | *(Optional)* Extra environment variables for the container. Entries here override inherited values of the same name. |
 
 The container must exit 0 when migrations succeed; any other exit code fails the Job (and your session) with the container's logs as the error.
 
-`command` and `args` are the Kubernetes container `command`/`args`, so anything a pod spec can run works here - as long as it exists inside the image (the container flavor uploads nothing from your machine). Common shapes:
+`command` and `args` are the Kubernetes container `command`/`args`, so anything a pod spec can run works here - as long as it exists inside the image or in the [directory you upload](#running-your-local-code). Common shapes:
 
 ```json
 "command": ["/app/bin/migrate"]
@@ -250,6 +255,39 @@ The container must exit 0 when migrations succeed; any other exit code fails the
 ```
 
 Chain multiple scripts with `&&` so the first failure stops the chain and fails the Job.
+
+### Running your local code
+
+Some migration tools import your service's code. Alembic, for example, loads your models through `env.py`, so new migration files alone aren't enough. With `path` and `remote`, mirrord uploads a local directory into an image you already have, and the Job runs your working tree without a new image. This needs mirrord CLI `3.302.0` and operator `3.253.0`; with an older operator, the session fails with an error that says so.
+
+```json
+{
+  "migrations": {
+    "flavor": "container",
+    "image": "registry.example.com/my-app:dev",
+    "path": ".",
+    "remote": "/app",
+    "ignore": ["tests/", "docs/"],
+    "command": ["alembic", "upgrade", "head"]
+  }
+}
+```
+
+The image still provides the interpreter and the installed dependencies, so build a new one when those change. It needs no shell and no `tar`, and it can run as a non-root user with a read-only root filesystem.
+
+**What the container sees.** `remote` becomes a mirror of your directory: your files replace the image's, and files that only the image has are gone, such as a migration from another branch. Paths left out of the upload keep the image's content, so an ignored `.venv` in `remote` still works. Nothing outside `remote` changes.
+
+The command starts in the image's own working directory. If that isn't where your tool expects to run, change it in the command: `["sh", "-c", "cd /app/service && alembic upgrade head"]`.
+
+**What is left out.** The upload leaves out `.git`, `.jj`, everything git ignores (`.gitignore`, `.git/info/exclude` and your global excludes file), and `.env` and `.env.*` files. `ignore` adds more, and its lines take precedence, so `"ignore": ["!.env.example"]` uploads a file that the other rules leave out.
+
+{% hint style="warning" %}
+The operator keeps the upload in the cluster, on the branch and in a ConfigMap. Anyone who can read either one can read the uploaded files, so leave out files that hold credentials.
+{% endhint %}
+
+**Size limit.** The upload can be at most 1 MiB compressed. Above that, the session fails before it creates the branch, and the error names the largest paths. Leave out what the migrations don't import with `ignore`.
+
+**Reusing a branch.** When a session reuses the branch and an uploaded file changed, the migrations run again. With identical files, they don't.
 
 ### The Job runs with your app's environment
 
