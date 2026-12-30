@@ -77,6 +77,18 @@ pub(crate) enum CiError {
     ))]
     MissingCiApiKey,
 
+    #[error(
+        "mirrord operator {operator_version} is too old to start a mirrord CI session without a CI \
+         API key."
+    )]
+    #[diagnostic(help(
+        "`mirrord ci start` and `mirrord ci container` start a mirrord CI session. Newer operators \
+         can start such a session without a key on the Free and Team plans, so upgrade the \
+         operator if you are on one of them. The Enterprise plan always requires a key: generate \
+         one with `mirrord ci api-key`, and set it as `MIRRORD_CI_API_KEY` in your CI."
+    ))]
+    OperatorTooOldForKeylessCi { operator_version: String },
+
     #[cfg(not(target_os = "windows"))]
     #[error("`mirrord ci` failed to execute command with `{0}`!")]
     #[diagnostic(help(

@@ -30,6 +30,11 @@ const CREDENTIAL_PATH: &str =
 const TARGET_PATH: &str = "/apis/operator.metalbear.co/v1/namespaces/default/targets/targetless";
 const SESSIONS_PATH: &str = "/apis/operator.metalbear.co/v1/sessions";
 const ADMISSION_ERROR: &str = "CiCredentialFixtureAdmission";
+/// A word that only the error for a missing key has. It is a single word because miette can wrap the
+/// text at any space.
+const MISSING_KEY: &str = "required";
+/// The version of the fixture's operator, which only the error for an operator that is too old names.
+const OPERATOR_TOO_OLD: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Default)]
 struct Requests {
@@ -390,18 +395,42 @@ async fn ci_commands_preserve_credentials_and_metadata(
 }
 
 #[rstest]
-#[case::capability_absent(json!({"supported_features": ["ExtendableUserCredentials"]}))]
-#[case::legacy_discovery(json!({"features": ["ProxyApi"], "copy_target_enabled": true}))]
-#[case::feature_fields_omitted(json!({}))]
+#[case::capability_gated(
+    json!({
+        "supported_features": ["ExtendableUserCredentials"],
+        "gated_features": [{"feature": "KeylessCi", "required_plan": "team"}]
+    }),
+    MISSING_KEY
+)]
+#[case::capability_absent(
+    json!({"supported_features": ["ExtendableUserCredentials"]}),
+    OPERATOR_TOO_OLD
+)]
+#[case::legacy_discovery(
+    json!({"features": ["ProxyApi"], "copy_target_enabled": true}),
+    OPERATOR_TOO_OLD
+)]
+#[case::feature_fields_omitted(json!({}), OPERATOR_TOO_OLD)]
 #[tokio::test]
-async fn missing_ci_key_requires_advertised_capability(#[case] feature_fields: Value) {
+async fn missing_ci_key_requires_advertised_capability(
+    #[case] feature_fields: Value,
+    #[case] error: &str,
+) {
     let fixture = Fixture::new(feature_fields).await;
     for subcommand in ["start", "container"] {
         let output = fixture.run_ci(subcommand, None).await;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success().not());
-        for keyword in ["MIRRORD_CI_API_KEY", "required"] {
-            assert!(stderr.contains(keyword), "{subcommand}: {stderr}");
+        assert!(
+            stderr.contains("MIRRORD_CI_API_KEY"),
+            "{subcommand}: {stderr}"
+        );
+        for keyword in [MISSING_KEY, OPERATOR_TOO_OLD] {
+            assert_eq!(
+                stderr.contains(keyword),
+                keyword == error,
+                "{subcommand}, {keyword}: {stderr}"
+            );
         }
     }
 

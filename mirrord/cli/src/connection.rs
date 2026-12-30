@@ -288,15 +288,30 @@ where
             }
         };
 
+    let operator_spec = &api.operator().spec;
+
     if mirrord_for_ci.is_some_and(|ci| ci.api_key().is_none())
-        && api
-            .operator()
-            .spec
+        && operator_spec
             .supported_features()
             .contains(&NewOperatorFeature::KeylessCi)
             .not()
     {
-        return Err(CiError::MissingCiApiKey.into());
+        // Not `require_feature`, because it returns the same error for a gated `KeylessCi` as for
+        // an operator that is too old to know it.
+        let gated = operator_spec
+            .gated_features
+            .iter()
+            .any(|gated| gated.feature == NewOperatorFeature::KeylessCi);
+
+        let error = if gated {
+            CiError::MissingCiApiKey
+        } else {
+            CiError::OperatorTooOldForKeylessCi {
+                operator_version: operator_spec.operator_version.to_string(),
+            }
+        };
+
+        return Err(error.into());
     }
 
     let mut user_cert_subtask = operator_subtask.subtask("preparing user credentials");
