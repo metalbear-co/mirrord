@@ -1,8 +1,13 @@
+use std::ops::Not;
+
 use futures::TryStreamExt;
 use mirrord_intproxy_protocol::{
     LayerToProxyMessage, LocalMessage, ProxyToLayerMessage, codec::CodecError,
 };
-use mirrord_protocol::{FileRequest, FileResponse};
+use mirrord_protocol::{
+    DnsLookupError, FileRequest, FileResponse, ResolveErrorKindInternal, ResponseError,
+    dns::{ADDRINFO_V2_VERSION, AddressFamily, GetAddrInfoRequestV2, GetAddrInfoResponse},
+};
 use mirrord_protocol_api::client::{ClientError, MirrordClient};
 use tracing::Level;
 
@@ -64,13 +69,55 @@ async fn handle_request(
             .await
             .map(ProxyToLayerMessage::File),
 
-        LayerToProxyMessage::GetAddrInfo(..)
-        | LayerToProxyMessage::Outgoing(..)
-        | LayerToProxyMessage::Incoming(..)
-        | LayerToProxyMessage::GetEnv(..) => {
+        LayerToProxyMessage::GetAddrInfo(request) => handle_dns_request(request, client).await,
+
+        LayerToProxyMessage::GetEnv(request) => Ok(ProxyToLayerMessage::GetEnv(
+            client.make_request(request).await.extract_response_err()?,
+        )),
+
+        LayerToProxyMessage::Outgoing(..) | LayerToProxyMessage::Incoming(..) => {
             todo!("this type is not handled yet");
         }
     }
+}
+
+#[tracing::instrument(level = Level::TRACE, ret)]
+async fn handle_dns_request(
+    request: GetAddrInfoRequestV2,
+    client: &MirrordClient,
+) -> Result<ProxyToLayerMessage, LayerConnError> {
+    if matches!(request.family, AddressFamily::Ipv6Only)
+        && ADDRINFO_V2_VERSION.matches(client.protocol_version()).not()
+    {
+        tracing::warn!(
+            "The agent version you're using does not support DNS queries for IPv6 addresses. \
+            This version will only fetch IPv4 address. \
+            Please update to a newer agent image for better IPv6 support."
+        );
+    }
+
+    let response = client.make_request(request).await.extract_response_err()?;
+
+    // The agent can't resolve anything in this state, and the application would only see a generic
+    // lookup failure. Failing the layer shows the user how to fix it.
+    // FIXME(intproxy2) this should fail the whole session, not only the layer that made the lookup.
+    if let Err(ResponseError::DnsLookup(DnsLookupError {
+        kind: ResolveErrorKindInternal::PermissionDenied,
+    })) = &response
+    {
+        return Ok(ProxyToLayerMessage::ProxyFailed {
+            agent_reported: false,
+            message: "mirrord-agent failed to perform DNS lookup, permission denied. \
+                This indicates that your Kubernetes cluster is hardened, \
+                and the agent might not be fully functional. \
+                You might need to enable the `agent.privileged` configuration option"
+                .to_owned(),
+        });
+    }
+
+    Ok(ProxyToLayerMessage::GetAddrInfo(GetAddrInfoResponse(
+        response,
+    )))
 }
 
 #[tracing::instrument(level = Level::TRACE)]
