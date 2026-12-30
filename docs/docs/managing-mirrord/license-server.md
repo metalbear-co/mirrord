@@ -120,7 +120,8 @@ license:
   ## The easiest way to provide credentials is by allowing the license server's
   ## Kubernetes ServiceAccount to impersonate a GCP service account.
   ## This is done with the `.sa.gcpSa` setting below.
-  gsmRef: "projects/<PROJECT_ID>/secrets/<SECRET_NAME>/versions/<SECRET_VERSION>"
+  ## In Helm chart versions before 3.175.0, this value is called `gsmRef`. Set only one of the two.
+  pemGsmRef: "projects/<PROJECT_ID>/secrets/<SECRET_NAME>/versions/<SECRET_VERSION>"
   key: "my-very-secret-string"
 
 sa:
@@ -179,7 +180,7 @@ When you renew your license or change its number of seats, you get a new license
 2. Put the new file where the license server reads it from:
    * `license.file.data`: replace the content in `values.yaml` and run `helm upgrade`.
    * `license.file.secret`: replace the `license.pem` key in that cluster secret.
-   * `license.gsmRef`: add a new version of the secret. If the reference names a fixed version, change it in `values.yaml` and run `helm upgrade`.
+   * `license.pemGsmRef`, or `license.gsmRef` if your values still use the older name: add a new version of the secret. If the reference names a fixed version, change it in `values.yaml` and run `helm upgrade`.
 3. Restart the license server, which reads the file only when it starts:
 
    ```bash
