@@ -333,14 +333,13 @@ impl State {
 
     /// The target's environment, as its application was started with it.
     fn target_env(&self) -> Cow<'_, HashMap<String, String>> {
-        match self.queues_started_with.get() {
-            Some(addresses) if !addresses.is_empty() => {
-                let mut env = HashMap::clone(&self.env);
-                env.extend(addresses.clone());
-                Cow::Owned(env)
-            }
-            _ => Cow::Borrowed(&self.env),
+        let addresses = self.queues_started_with.get();
+        if addresses.is_empty() {
+            return Cow::Borrowed(&self.env);
         }
+        let mut env = HashMap::clone(&self.env);
+        env.extend(addresses);
+        Cow::Owned(env)
     }
 
     /// Return the process ID of the target container if there is one.

@@ -10,6 +10,11 @@
 //!
 //! The bootstrap applies the lines only once it read `start`, so an exchange that breaks off
 //! leaves the application with the addresses of its task definition, never with half of them.
+//!
+//! A bootstrap that can start the application again writes [`QueueGateAck::Restarts`] before the
+//! first [`QueueGateAck::Applied`], and keeps the connection. Each further exchange on it then has
+//! the bootstrap stop the application and start it with the addresses of that exchange alone: a
+//! variable that isn't set has its value of the task definition.
 
 use std::{fmt, str::FromStr, time::Duration};
 
@@ -78,10 +83,14 @@ impl FromStr for QueueGateMessage {
 /// One line the bootstrap writes to the workload companion over [`QUEUE_GATE_SOCKET_ENV`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueGateAck {
+    /// The bootstrap stays with the application, and takes further exchanges on this connection.
+    Restarts,
     /// The application's environment has every address the companion sent.
     ///
     /// Without it, the companion has to take the application for one that reads the queues of its
-    /// task definition: a `start` written just as the bootstrap gave up stays unread.
+    /// task definition: a `start` written just as the bootstrap gave up stays unread. After a
+    /// further exchange it says that the application before has ended and one with the new
+    /// addresses runs.
     Applied,
 }
 
@@ -89,6 +98,7 @@ pub enum QueueGateAck {
 impl fmt::Display for QueueGateAck {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Restarts => formatter.write_str("restarts"),
             Self::Applied => formatter.write_str("applied"),
         }
     }
@@ -99,6 +109,7 @@ impl FromStr for QueueGateAck {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
+            "restarts" => Ok(Self::Restarts),
             "applied" => Ok(Self::Applied),
             _ => Err(UnknownGateLine),
         }

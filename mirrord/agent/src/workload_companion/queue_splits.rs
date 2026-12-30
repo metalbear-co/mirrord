@@ -12,13 +12,19 @@
 //! An application that gets no answer in time starts with the queues of its task definition. It
 //! then takes messages a developer's filter would have matched. The resource manager sees that from
 //! what the companion says, and restarts the service, up to a limit.
+//!
+//! A bootstrap that stays with the application ([`QueueGateAck::Restarts`]) can start it again, so
+//! the companion also takes the answers that come while the application runs. When one names other
+//! addresses than the application has, the bootstrap stops the application and starts it with
+//! those, and the task goes on. Until then the companion says that the application reads the
+//! queues it had.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     ops::Not,
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -37,7 +43,8 @@ use serde::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::{Instant, sleep, timeout_at},
+    pin, select,
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use super::replica_id::resolve_app_platform;
@@ -50,13 +57,39 @@ const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 /// a sessions-manager that is too old. It may be upgraded while the task runs.
 const REFUSED_RECONNECT_DELAY: Duration = Duration::from_secs(5 * 60);
 
+/// How long an answer that starts a running application again has to be the newest one. The splits
+/// of a service's queues decide one by one, and the application is restarted once for those that
+/// decide within this time.
+const RESTART_DELAY: Duration = Duration::from_secs(3);
+
 /// The queue addresses the application was started with in place of those of its task definition,
-/// by environment variable. Unset until the queue gate started the application, and empty when
-/// the application reads the queues of its task definition. It stays unset with the
-/// sessions-manager that the operator hosts, and when the companion stops before it gets to the
-/// gate. A session reads its environment with these, so that a local application reads the
-/// queue that the deployed one does.
-pub(crate) type StartedWith = Arc<OnceLock<HashMap<String, String>>>;
+/// by environment variable. Empty when the application reads the queues of its task definition,
+/// and until the queue gate started it. A session reads its environment with these, so that a
+/// local application reads the queue that the deployed one does.
+#[derive(Clone, Default)]
+pub(crate) struct StartedWith(Arc<Mutex<HashMap<String, String>>>);
+
+impl StartedWith {
+    pub(crate) fn get(&self) -> HashMap<String, String> {
+        // The map is only ever replaced as a whole, so a poisoned lock has a whole one too.
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Takes `addresses`, by the id of one of `queues`.
+    fn set(&self, queues: &[AppQueue], addresses: &BTreeMap<String, String>) {
+        let by_variable = queues
+            .iter()
+            .filter_map(|queue| {
+                let address = addresses.get(&queue.declaration.id)?;
+                Some((queue.declaration.env.clone(), address.clone()))
+            })
+            .collect();
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = by_variable;
+    }
+}
 
 /// Whether [`SPLIT_QUEUES_WHEN_ENV`] of this task says that every declared queue is split always.
 ///
@@ -214,11 +247,38 @@ fn more_than_once<'a>(
         .collect()
 }
 
+/// The addresses of `answer` that the application can get, by queue id: those of the queues that
+/// the task declares, whatever the answer names.
+fn usable(queues: &[AppQueue], mut answer: AppAddresses) -> BTreeMap<String, String> {
+    answer.addresses.retain(|id, address| {
+        let Some(queue) = queues.iter().find(|queue| queue.declaration.id == *id) else {
+            tracing::warn!(
+                queue = id,
+                "Ignoring the address of a queue that {SPLIT_QUEUES_ENV} doesn't declare"
+            );
+            return false;
+        };
+        let usable = QueueGateMessage::set(&queue.declaration.env, address).is_some();
+        if usable.not() {
+            tracing::warn!(
+                queue = id,
+                variable = queue.declaration.env,
+                "Ignoring a queue address that an environment variable can't hold: it has a line \
+                 break or a NUL, or the variable's name is unusable"
+            );
+        }
+        usable
+    });
+    answer.addresses
+}
+
 /// The companion's connection to the bootstrap that holds the application.
 struct QueueGate {
-    socket: UnixStream,
-    /// Past it, addresses no longer reach the application.
+    socket: BufReader<UnixStream>,
+    /// Past it, addresses no longer reach the application that waits.
     deadline: Instant,
+    /// The bootstrap said that it can start the application again.
+    restarts: bool,
 }
 
 impl QueueGate {
@@ -227,8 +287,9 @@ impl QueueGate {
         let path = PathBuf::from(std::env::var_os(QUEUE_GATE_SOCKET_ENV)?);
         match UnixStream::connect(&path).await {
             Ok(socket) => Some(Self {
-                socket,
+                socket: BufReader::new(socket),
                 deadline: Instant::now() + QUEUE_GATE_TIMEOUT.saturating_sub(QUEUE_GATE_MARGIN),
+                restarts: false,
             }),
             Err(error) => {
                 tracing::warn!(
@@ -242,56 +303,29 @@ impl QueueGate {
         }
     }
 
-    /// Starts the application with `addresses`, and returns those it has.
-    async fn start(
-        mut self,
-        queues: &[AppQueue],
-        mut addresses: BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        // Only what the task declared, whatever the answer names.
-        let mut lines = String::new();
-        addresses.retain(|id, address| {
-            let Some(queue) = queues.iter().find(|queue| queue.declaration.id == *id) else {
-                tracing::warn!(
-                    queue = id,
-                    "Ignoring the address of a queue that {SPLIT_QUEUES_ENV} doesn't declare"
-                );
-                return false;
-            };
-            match QueueGateMessage::set(&queue.declaration.env, address) {
-                Some(message) => {
-                    lines.push_str(&format!("{message}\n"));
-                    true
-                }
-                None => {
-                    tracing::warn!(
-                        queue = id,
-                        variable = queue.declaration.env,
-                        "Ignoring a queue address that an environment variable can't hold: it \
-                         has a line break or a NUL, or the variable's name is unusable"
-                    );
-                    false
-                }
-            }
-        });
+    /// Starts the application with `addresses`, which [`usable`] returned for `queues`, after it
+    /// stopped the one that runs. Returns whether an application runs with them.
+    async fn start(&mut self, queues: &[AppQueue], addresses: &BTreeMap<String, String>) -> bool {
+        let mut lines = queues
+            .iter()
+            .filter_map(|queue| {
+                let address = addresses.get(&queue.declaration.id)?;
+                QueueGateMessage::set(&queue.declaration.env, address)
+            })
+            .map(|message| format!("{message}\n"))
+            .collect::<String>();
         lines.push_str(&format!("{}\n", QueueGateMessage::Start));
 
         match self.exchange(&lines).await {
-            Ok(true) => addresses,
-            Ok(false) => {
-                tracing::warn!(
-                    "The bootstrap didn't confirm the queue addresses, so the application reads \
-                     the queues of its task definition"
-                );
-                BTreeMap::new()
+            Ok(applied) => {
+                if applied.not() {
+                    tracing::warn!("The bootstrap didn't confirm the queue addresses");
+                }
+                applied
             }
             Err(error) => {
-                tracing::warn!(
-                    %error,
-                    "The queue gate broke off, so the application reads the queues of its task \
-                     definition"
-                );
-                BTreeMap::new()
+                tracing::warn!(%error, "The queue gate broke off");
+                false
             }
         }
     }
@@ -300,10 +334,12 @@ impl QueueGate {
     /// when it starts the application without them.
     async fn exchange(&mut self, lines: &str) -> std::io::Result<bool> {
         self.socket.write_all(lines.as_bytes()).await?;
-        let mut answers = BufReader::new(&mut self.socket).lines();
+        let mut answers = (&mut self.socket).lines();
         while let Some(line) = answers.next_line().await? {
-            if line.trim().parse() == Ok(QueueGateAck::Applied) {
-                return Ok(true);
+            match line.trim().parse() {
+                Ok(QueueGateAck::Applied) => return Ok(true),
+                Ok(QueueGateAck::Restarts) => self.restarts = true,
+                Err(_) => {}
             }
         }
         Ok(false)
@@ -314,8 +350,8 @@ impl QueueGate {
 /// companion that fails before it can ask for others. Without it, the bootstrap would wait out
 /// its timeout on every start of the application.
 pub(crate) async fn start_unsplit() {
-    if let Some(gate) = QueueGate::connect().await {
-        gate.start(&[], BTreeMap::new()).await;
+    if let Some(mut gate) = QueueGate::connect().await {
+        gate.start(&[], &BTreeMap::new()).await;
     }
 }
 
@@ -332,14 +368,14 @@ pub(crate) async fn run(
     started_with: StartedWith,
 ) {
     // Connected first, since the bootstrap waits for this connection.
-    let gate = QueueGate::connect().await;
+    let mut gate = QueueGate::connect().await;
     let Some(transport) = transport else {
         tracing::warn!(
             "The sessions-manager that the mirrord operator hosts can't split the queues of a \
              serverless service, so {SPLIT_QUEUES_ENV} has no effect"
         );
-        if let Some(gate) = gate {
-            gate.start(&[], BTreeMap::new()).await;
+        if let Some(gate) = &mut gate {
+            gate.start(&[], &BTreeMap::new()).await;
         }
         return;
     };
@@ -351,15 +387,17 @@ pub(crate) async fn run(
             state: ReplicaState::Started {
                 addresses: BTreeMap::new(),
             },
+            restarts_in_place: false,
         },
         platform_resolved: false,
         scope,
         replica_id,
         transport,
+        started_with,
     };
 
     let mut answered = None;
-    if let Some(gate) = gate {
+    if let Some(gate) = &mut gate {
         // Without a usable queue there is nothing to ask for. The connection then only tells a
         // developer that this service has none.
         let addresses = if companion.replica.queues.is_empty() {
@@ -369,7 +407,7 @@ pub(crate) async fn run(
             match timeout_at(gate.deadline, companion.ask()).await {
                 Ok(Ok((socket, answer))) => {
                     answered = Some(socket);
-                    answer.addresses
+                    usable(&companion.replica.queues, answer)
                 }
                 Ok(Err(error)) => {
                     tracing::warn!(
@@ -388,26 +426,16 @@ pub(crate) async fn run(
                 }
             }
         };
-        let addresses = gate.start(&companion.replica.queues, addresses).await;
-        tracing::info!(
-            redirected_queues = ?addresses.keys().collect::<Vec<_>>(),
-            "Started the application"
-        );
-        started_with.get_or_init(|| {
-            companion
-                .replica
-                .queues
-                .iter()
-                .filter_map(|queue| {
-                    let address = addresses.get(&queue.declaration.id)?;
-                    Some((queue.declaration.env.clone(), address.clone()))
-                })
-                .collect()
-        });
-        companion.replica.state = ReplicaState::Started { addresses };
+        let started = gate.start(&companion.replica.queues, &addresses).await;
+        if started.not() {
+            tracing::warn!("The application reads the queues of its task definition");
+        }
+        companion.started(if started { addresses } else { BTreeMap::new() });
+        companion.replica.restarts_in_place = started && gate.restarts;
     }
 
-    companion.report(answered).await
+    let gate = gate.filter(|_| companion.replica.restarts_in_place);
+    companion.report(answered, gate).await
 }
 
 struct QueueCompanion {
@@ -418,6 +446,7 @@ struct QueueCompanion {
     /// that no service runs this task. Until then, every connection asks it again.
     platform_resolved: bool,
     transport: DirectTransport,
+    started_with: StartedWith,
 }
 
 impl QueueCompanion {
@@ -442,9 +471,20 @@ impl QueueCompanion {
         }
     }
 
+    /// Notes that the application runs with `addresses`, by queue id.
+    fn started(&mut self, addresses: BTreeMap<String, String>) {
+        tracing::info!(
+            redirected_queues = ?addresses.keys().collect::<Vec<_>>(),
+            "Started the application"
+        );
+        self.started_with.set(&self.replica.queues, &addresses);
+        self.replica.state = ReplicaState::Started { addresses };
+    }
+
     /// Keeps the sessions-manager informed about the started application, over `answered` as long
-    /// as that connection lasts.
-    async fn report(mut self, answered: Option<AppQueuesSocket>) {
+    /// as that connection lasts. With the `gate` of a bootstrap that can start the application
+    /// again, does so for the answers that ask for it.
+    async fn report(mut self, answered: Option<AppQueuesSocket>, mut gate: Option<QueueGate>) {
         let mut open = match answered {
             // Without the platform the service can't be split, and a new connection looks it up
             // again.
@@ -463,13 +503,7 @@ impl QueueCompanion {
                 Ok(mut socket) => {
                     failing = false;
                     let connected_at = Instant::now();
-                    let error = loop {
-                        // An answer to the waiting application that crossed with its start changes
-                        // nothing: a running application can't get other addresses.
-                        if let Err(error) = socket.recv().await {
-                            break error;
-                        }
-                    };
+                    let error = self.follow(&mut socket, &mut gate).await;
                     tracing::debug!(%error, "Lost the queue splitting connection, reconnecting");
                     if connected_at.elapsed() > MAX_RECONNECT_DELAY {
                         delay = RECONNECT_DELAY;
@@ -497,6 +531,76 @@ impl QueueCompanion {
             };
             sleep(pause).await;
             delay = (delay * 2).min(MAX_RECONNECT_DELAY);
+        }
+    }
+
+    /// Takes the answers that come over `socket` until it fails, and starts the application again
+    /// for one with other addresses than it has. Returns why the connection ended.
+    async fn follow(
+        &mut self,
+        socket: &mut AppQueuesSocket,
+        gate: &mut Option<QueueGate>,
+    ) -> SessionsManagerClientError {
+        let mut unread = None;
+        loop {
+            let mut answer = match unread.take() {
+                Some(answer) => answer,
+                None => match socket.recv().await {
+                    Ok(answer) => answer,
+                    Err(error) => return error,
+                },
+            };
+            // An answer to the waiting application that crossed with its start changes nothing
+            // when nothing can start the application again.
+            let Some(open) = gate else {
+                continue;
+            };
+            while let Ok(newer) = timeout(RESTART_DELAY, socket.recv()).await {
+                match newer {
+                    Ok(newer) => answer = newer,
+                    Err(error) => return error,
+                }
+            }
+            let addresses = usable(&self.replica.queues, answer);
+            if matches!(&self.replica.state, ReplicaState::Started { addresses: has } if *has == addresses)
+            {
+                continue;
+            }
+
+            tracing::info!(
+                redirected_queues = ?addresses.keys().collect::<Vec<_>>(),
+                "Starting the application again to change the queues it reads"
+            );
+            let mut lost = None;
+            let started = {
+                let started = open.start(&self.replica.queues, &addresses);
+                pin!(started);
+                // The connection is read meanwhile, since it is lost when its pings aren't
+                // answered for as long as an application may take to stop.
+                loop {
+                    select! {
+                        started = &mut started => break started,
+                        newer = socket.recv(), if lost.is_none() => match newer {
+                            Ok(newer) => unread = Some(newer),
+                            Err(error) => lost = Some(error),
+                        },
+                    }
+                }
+            };
+            if started {
+                self.started(addresses);
+            } else {
+                // What the application reads isn't known to have changed. The resource manager
+                // restarts the service for it.
+                *gate = None;
+                self.replica.restarts_in_place = false;
+            }
+            if let Some(error) = lost {
+                return error;
+            }
+            if let Err(error) = socket.send(&self.replica).await {
+                return error;
+            }
         }
     }
 

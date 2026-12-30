@@ -5,6 +5,7 @@
 //!
 //! - The agent beside each replica says which queues the service reads ([`AppReplica`]), and gives
 //!   the application the address it should read instead ([`AppAddresses`]) before its code starts.
+//!   Where the admin allows it, it also starts a running application again for other addresses.
 //! - A developer's session asks for the messages that match its filters ([`SplitClientMessage`]),
 //!   and hears how far the split is ([`SplitStatus`]).
 //! - The resource manager, one per environment, creates the temporary queues, forwards messages,
@@ -43,6 +44,19 @@ pub const SPLIT_QUEUES_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES";
 ///
 /// Without the variable, with an empty one or with `on_session`, each queue follows its own key.
 pub const SPLIT_QUEUES_WHEN_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_WHEN";
+
+/// Environment variable with which an admin says what is restarted when the application has to
+/// read other queues.
+///
+/// With `app`, the bootstrap stays as the container's main process and runs the application as
+/// its child, so that it can stop the application and start it again inside the running task
+/// ([`AppReplica::restarts_in_place`]). Without the variable, with an empty one or with
+/// `service`, the resource manager restarts the service, which replaces its tasks.
+pub const SPLIT_QUEUES_RESTART_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_RESTART";
+
+/// How long an application that is restarted in place has between the signal to stop and being
+/// killed. It is the time that ECS gives a container by default.
+pub const APP_STOP_GRACE: Duration = Duration::from_secs(30);
 
 /// How often the sessions-manager pings the peer of a queue splitting WebSocket.
 pub const QUEUE_SPLITS_PING_INTERVAL: Duration = Duration::from_secs(10);
@@ -222,9 +236,26 @@ pub struct AppReplica {
     pub platform: AppPlatform,
     pub queues: Vec<AppQueue>,
     pub state: ReplicaState,
+    /// The agent can start the running application again with other addresses, see
+    /// [`SPLIT_QUEUES_RESTART_ENV`]. It does so when it gets [`AppAddresses`] that differ from
+    /// those in [`Self::state`], which stays as it is until the application runs with the new
+    /// ones. An agent that predates it sends none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarts_in_place: bool,
 }
 
-/// The answer to a replica in [`ReplicaState::Waiting`].
+impl AppReplica {
+    /// Whether [`AppAddresses`] that come for the replica reach its application.
+    pub fn takes_addresses(&self) -> bool {
+        match self.state {
+            ReplicaState::Waiting => true,
+            ReplicaState::Started { .. } => self.restarts_in_place,
+            ReplicaState::Unknown => false,
+        }
+    }
+}
+
+/// The answer to a replica that takes one, see [`AppReplica::takes_addresses`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppAddresses {
     /// The new value of each queue's [`QueueDeclaration::env`], by queue id: the temporary queue's
@@ -346,7 +377,7 @@ pub struct EnvironmentSnapshot {
     pub sessions: Vec<SplitSessionSnapshot>,
 }
 
-/// What a replica in [`ReplicaState::Waiting`] starts with.
+/// What the application of a replica starts with, or starts again with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicaAnswer {
     pub service: String,
@@ -555,6 +586,7 @@ mod tests {
                 state: ReplicaState::Started {
                     addresses: [("orders".to_owned(), "https://sqs/tmp".to_owned())].into(),
                 },
+                restarts_in_place: false,
             },
         };
         let expected = json!({
