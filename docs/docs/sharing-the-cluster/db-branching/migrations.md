@@ -12,7 +12,7 @@ A DB branch includes the source database's schema as of when it was cloned - or 
 
 The `migrations` field closes that gap: mirrord runs your schema migrations against the branch automatically when it's created, so the branch comes up with the schema your code expects.
 
-This page covers the `migrations` field of a DB branch config for MySQL, MariaDB, PostgreSQL, CockroachDB, and MSSQL. For general concepts and the full list of config fields, see the [DB Branching overview](../db-branching.md).
+This page covers the `migrations` field of a DB branch config for MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL, and ClickHouse, which runs only the [`container`](#clickhouse) flavor. For general concepts and the full list of config fields, see the [DB Branching overview](../db-branching.md).
 
 {% hint style="info" %}
 Minimum versions per capability:
@@ -24,6 +24,8 @@ Minimum versions per capability:
 | Image-native Flyway (`locations`), `container` flavor | `3.238.0` | `3.187.0` | `3.187.0` |
 | Inherited target environment (`container` flavor) | `3.238.0` | `3.191.0` | `3.191.0` |
 | Liquibase migrations (`liquibase` flavor) | `3.257.0` | `3.207.0` | `3.207.0` |
+| `container` migrations on ClickHouse branches | `3.302.0` | `3.187.0` | `3.187.0` |
+| `migrations` in a ClickHouse entry of a [`MirrordSplitConfig`](../db-branching.md#branches-defined-on-the-workload) | `3.302.0` | `3.253.0` | `3.253.0` |
 | Each session waits for its own migrations on a shared ready branch | `3.295.0` | `3.182.0` | `3.182.0` |
 | One migration Job at a time per branch | `3.230.0` | `3.242.0` | `3.242.0` |
 {% endhint %}
@@ -311,6 +313,45 @@ Most tools don't need them: the app's usual connection variables are inherited a
 - **Read them from the environment in your script**: `psql -h "$MIRRORD_DB_HOST" ...` or an updated `db_setup.sh` that prefers `MIRRORD_DB_*` when present.
 
 Note that these are the *branch's* credentials, deliberately not your source database's: the Job needs admin rights on the branch, and it must never touch the shared database.
+
+### ClickHouse
+
+ClickHouse branches run only `flavor: container`. mirrord refuses `flyway` and `liquibase` on them before it creates the branch.
+
+A branch serves both ClickHouse protocols, and the operator injects the port of the native one:
+
+| Your tool connects over | Port on the branch | Where it comes from |
+| --- | --- | --- |
+| The native protocol (`clickhouse-client`, `clickhouse+native://`) | `9000` | `MIRRORD_DB_PORT`, and the variables named in `connection` |
+| HTTP (`clickhouse+http://`, `clickhousedb://`) | `8123` | Not injected, write it in `migrations.env` |
+
+For example, for Alembic with `clickhouse-sqlalchemy` over HTTP, when the app reads its database URL from `DATABASE_URL`:
+
+```json
+{
+  "feature": {
+    "db_branches": [
+      {
+        "type": "clickhouse",
+        "name": "events",
+        "connection": { "url": "DATABASE_URL" },
+        "migrations": {
+          "flavor": "container",
+          "image": "registry.example.com/my-app:latest",
+          "command": ["alembic", "upgrade", "head"],
+          "env": {
+            "DATABASE_URL": "clickhouse+http://$(MIRRORD_DB_USER):$(MIRRORD_DB_PASSWORD)@$(MIRRORD_DB_HOST):8123/$(MIRRORD_DB_NAME)"
+          }
+        }
+      }
+    ]
+  }
+}
+```
+
+`connection` must hold the native address of the source, since the operator copies over it. If your app keeps the HTTP address in another variable, the Job inherits that variable with the source's address. Set it in `migrations.env` too, or the migrations run against the source database.
+
+ClickHouse has no transactions around schema changes, so a migration that fails halfway leaves its earlier statements on the branch.
 
 ### Composing the config in CI
 

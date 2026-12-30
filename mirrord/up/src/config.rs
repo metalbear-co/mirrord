@@ -772,16 +772,16 @@ pub struct ServiceConfig {
     /// ```
     ///
     /// When the workload has exactly one SQL entry, the value can be the migrations object
-    /// itself, without the entry id. A key that names no entry of the workload, an entry whose
-    /// database runs no migrations, a `path` that can't be uploaded, or `migrations` on a workload
-    /// without `dbBranches` stop `mirrord up`, `mirrord preview up` and `mirrord preview sync`
-    /// before any service starts. The entry must set `name`, the database the migrations run
-    /// against. Services that share a branch start together and can set different migrations,
-    /// and each session waits for a run of its own. A failed run fails the whole branch, and every
-    /// service still waiting for it, when it is the run that completes the branch's creation or a
-    /// run that was going, or set, while the branch's database pod was being replaced. With an
-    /// operator older than `3.242.0`, a set that had already failed does so too once that pod is
-    /// replaced. A `config_patch` that sets
+    /// itself, without the entry id. ClickHouse entries count only for `flavor: container`. A key
+    /// that names no entry of the workload, an entry whose database runs no migrations, a `path`
+    /// that can't be uploaded, or `migrations` on a workload without `dbBranches` stop `mirrord
+    /// up`, `mirrord preview up` and `mirrord preview sync` before any service starts. The entry
+    /// must set `name`, the database the migrations run against. Services that share a branch
+    /// start together and can set different migrations, and each session waits for a run of its
+    /// own. A failed run fails the whole branch, and every service still waiting for it, when it
+    /// is the run that completes the branch's creation or a run that was going, or set, while the
+    /// branch's database pod was being replaced. With an operator older than `3.242.0`, a set that
+    /// had already failed does so too once that pod is replaced. A `config_patch` that sets
     /// `feature.db_branches` to `"*"` or a list of entry ids gets these migrations too. Ignored,
     /// with a message, when the service requests no DB branches, when its `config_patch` defines
     /// `feature.db_branches` inline, and when the request sets `migrations` itself.

@@ -105,7 +105,7 @@ fn replace_migrations(
     let by_entry = match migrations {
         SplitConfigMigrations::ByEntry(by_entry) => by_entry.clone(),
         SplitConfigMigrations::Only(migrations) => {
-            let id = only_sql_entry(response, configs, by_ids)?;
+            let id = only_sql_entry(response, configs, migrations, by_ids)?;
             BTreeMap::from([(id.to_owned(), migrations.clone())])
         }
     };
@@ -143,21 +143,29 @@ fn replace_migrations(
     Ok(by_entry)
 }
 
-/// The id of the only entry of `response` whose database supports migrations, the one
-/// `migrations` without an entry id apply to. `by_ids` is whether the session asked for a list of
-/// ids, so `response` holds only those.
+/// The id of the only entry of `response` whose database can run `migrations`, the one they apply
+/// to when they have no entry id. When no entry can run their flavor, the only entry that runs any
+/// migrations gets them, and [`check_requested_migrations`] says what it takes. `by_ids` is whether
+/// the session asked for a list of ids, so `response` holds only those.
 fn only_sql_entry<'a>(
     response: &'a ResolveSplitConfigDbBranchesResponse,
     configs: &[DatabaseBranchConfig],
+    migrations: &SqlBranchMigrationsConfig,
     by_ids: bool,
 ) -> Result<&'a str, OperatorApiError> {
-    let sql = response
-        .entries
-        .iter()
-        .zip(configs)
-        .filter(|(_, config)| config.supports_migrations())
-        .map(|(entry, _)| entry.id.as_str())
-        .collect::<Vec<_>>();
+    let ids_where = |accepts: &dyn Fn(&DatabaseBranchConfig) -> bool| {
+        response
+            .entries
+            .iter()
+            .zip(configs)
+            .filter(|(_, config)| accepts(config))
+            .map(|(entry, _)| entry.id.as_str())
+            .collect::<Vec<_>>()
+    };
+    if let [id] = ids_where(&|config| config.can_run_migrations(migrations)).as_slice() {
+        return Ok(*id);
+    }
+    let sql = ids_where(&DatabaseBranchConfig::supports_migrations);
     let holder = if by_ids {
         "the requested entries hold".to_owned()
     } else {
