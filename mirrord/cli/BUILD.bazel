@@ -139,6 +139,7 @@ crate.integration_tests(
     data = glob(["tests/testdata/**"]),
     tests = {
         "ci_credentials": {"target_compatible_with": UNIX_ONLY},
+        "kill_session": {"target_compatible_with": UNIX_ONLY},
         # Each test waits for a timeout of the CLI, the longest for 75 seconds.
         "operator_stalled_connections": {
             "size": "medium",

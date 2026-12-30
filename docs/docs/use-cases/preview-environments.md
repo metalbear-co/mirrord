@@ -106,6 +106,23 @@ mirrord preview status
 
 Add `--failed` to list the environments that failed instead of the active ones.
 
+On operator `3.252.0` or later, an environment keeps running while one of its [database branches](../sharing-the-cluster/db-branching.md) is unavailable, and the status shows it as `degraded`, with the name of the `BranchDatabase` and the reason. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the Primary needs that version. Scripts can read the same from the `BranchesReady` condition of the environment's `PreviewSession`, which is `False` while a branch is unavailable:
+
+```bash
+kubectl get previewsessions.preview.mirrord.metalbear.co <session> -n <namespace> \
+  -o jsonpath='{.status.conditions[?(@.type=="BranchesReady")]}'
+```
+
+`<session>` is the session name that `mirrord preview start` prints. In a multi-cluster setup, run the command on the Primary. If the Primary is not the Default cluster, `<namespace>` is the operator's, here and in the table below: the environment and its branches are both stored there.
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `BranchPending` | The branch is being rebuilt. | Nothing. The condition is `True` again once every branch is ready. |
+| `BranchFailed` | The branch failed for good. | Destroy it with `mirrord db-branches -n <namespace> destroy <name>`, then start every environment that uses it again. |
+| `BranchDeleted` | The branch is gone. | Start every environment that uses it again. An environment left without its branch fails when the operator restarts. |
+
+The operator checks every few seconds, so a shorter outage may not show.
+
 2. **Logs:** Print what a Preview Environment's pods have written. This is normally where the
 reason for a failure lives — a missing config file, a failed connection, a stack trace from the
 application itself:
@@ -256,7 +273,7 @@ Every service is checked first. If any check fails, the command exits non-zero a
 * two previewed services share a [database branch](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) and ask for it with different copy modes (mirrord `3.295.0` or later)
 * a `config_patch` is invalid, or requests a feature the operator doesn't support
 * a key of `migrations` names no `dbBranches` entry of the workload, or an entry whose database runs no migrations, or the workload has no `dbBranches` at all
-* `migrations` has no entry id and the workload doesn't have exactly one SQL entry
+* `migrations` has no entry id and the workload doesn't have [exactly one SQL entry](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload), not counting a ClickHouse entry next to other SQL entries
 * `migrations` names an entry that sets no database `name` on the `MirrordSplitConfig`
 * `migrations` of a branched entry has nothing to run, such as `flavor: flyway` without `path` or `locations`, or its `path` is missing or over the upload limit, also when a `config_patch` sets it
 
@@ -889,6 +906,6 @@ Operators older than `3.247.1` wait until `feature.preview.creation_timeout_secs
 
 If you start a local `mirrord exec` session against the same target and with the same Environment Key as an active Preview Environment, the local session takes precedence.
 
-In that case, mirrord temporarily pauses the conflicting Preview Environment so the local session can receive the matching traffic. When the local session ends, the Preview Environment is resumed automatically.
+In that case, mirrord temporarily pauses the conflicting Preview Environment so the local session can receive the matching traffic. `mirrord preview status` then shows it as `paused`. An operator older than `3.250.0` keeps showing the status from before the pause. When the local session ends, the Preview Environment is resumed automatically.
 
 This happens when both sessions steal traffic, and either the local one has no `http_filter` or both have a `header_filter` that selects the requests of that key. An operator older than `3.249.1` compares the text of the filters, so with such an operator, give both sessions the same `header_filter`. In a multi-cluster setup, the operator of the cluster that runs the preview's pods decides.

@@ -1893,6 +1893,7 @@ impl UnifiedDatabaseBranchParams {
                     target_namespace,
                     &session_target,
                     literal_values,
+                    migrations,
                 ),
                 DatabaseBranchConfig::Cockroachdb(c) => UnifiedBranchParams::from_cockroachdb(
                     id.as_ref(),
@@ -2753,6 +2754,7 @@ impl UnifiedBranchParams {
         target_namespace: &str,
         session_target: &KubeResourceTarget,
         literal_values: HashMap<String, String>,
+        migrations: Option<MigrationsSpec>,
     ) -> Self {
         let deterministic_name = deterministic_branch_name("clickhouse", target_namespace, id);
         let connection_source = convert_connection_source(&config.database.connection);
@@ -2778,7 +2780,7 @@ impl UnifiedBranchParams {
             cockroachdb_options: None,
             s3_options: None,
             turbopuffer_options: None,
-            migrations: None,
+            migrations,
             dedicated_namespace_key: None,
             spanner_options: None,
             generic_options: None,
