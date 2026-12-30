@@ -508,7 +508,8 @@ These are the GitLab rules that this pipeline uses:
 
 | Symptom | Cause and fix |
 |---------|---------------|
-| `` `MIRRORD_CI_API_KEY` is required for operator-backed `mirrord ci start` `` (CLI error) | The operator needs a key, and the job did not get the variable. Make sure that the variable is not protected, and that the pipeline does not run in a fork. See [Cluster access](#cluster-access). |
+| `` `MIRRORD_CI_API_KEY` is required `` (CLI error) | On the Enterprise plan, the job did not get the variable. Make sure that the variable is not protected, and that the pipeline does not run in a fork. See [Cluster access](#cluster-access). On the Free and Team plans, the operator is older than the [prerequisites](#prerequisites) require, so upgrade it. |
+| `` mirrord operator ... is too old to start a mirrord CI session `` (mirrord `3.302.0` or later) | On the Enterprise plan, the job did not get the variable, so check the same as for a missing key. On the Free and Team plans, upgrade the operator. |
 | The service fails with `failed to initialize proxy connection` | The command starts a wrapper, such as `npm start`, and the wrapper takes more than 5 seconds to start the service. The mirrord proxy then stops. Start the service directly, or add `"internal_proxy": { "idle_timeout": 30 }` to `.mirrord/ci.json`. |
 | mirrord cannot connect to the cluster, or `KUBECONFIG` is empty | The `KUBECONFIG` File variable is not set, has a different environment scope, or is protected. See [Cluster access](#cluster-access). |
 | `forbidden` errors for operator resources or the target | The ServiceAccount is not bound to `mirrord-operator-ci`, or it does not have the `gitlab-ci-target` Role. Check the ClusterRoleBinding and the RoleBinding in the target namespace. |

@@ -292,6 +292,7 @@ Claude Approvals cannot require the check: its policy rules cannot read CI resul
 | The queue consumer does not get its messages | The Operator has no split config for the consumer, or queue splitting is off in the Operator. See [Kafka](https://metalbear.com/mirrord/docs/sharing-the-cluster/queue-splitting/kafka). |
 | `forbidden` errors from the Operator | The CI identity has no binding to `mirrord-operator-ci`, or no `get` on the target deployments. Check with `kubectl auth can-i --list`. |
 | The sessions take seats | `MIRRORD_CI_API_KEY` is not set in the step that runs `mirrord up`. |
+| `invalid api key format`, or from mirrord `3.302.0`, `` `MIRRORD_CI_API_KEY` does not contain a valid mirrord CI API key `` or `` `MIRRORD_CI_API_KEY` is required `` | The step that runs `mirrord up` does not get the key. Check that the repository secret `MIRRORD_CI_API_KEY` exists and holds the key, and that the step sets the variable from it. |
 
 For other errors, see [Common Issues](https://metalbear.com/mirrord/docs/faq/troubleshooting/common-issues).
 

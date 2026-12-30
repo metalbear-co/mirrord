@@ -332,7 +332,7 @@ For the limits on all platforms, see [Behavior and limits](https://metalbear.com
 | mirrord cannot connect to the cluster, with `client error (Connect)`. | The organization is on Tier 1 or Tier 2, which limits outbound access. Move the organization to Tier 3 or higher, or ask Daytona support for network access. |
 | `x509: certificate signed by unknown authority`. | A domain allow list intercepts HTTPS. Use `network_allow_list` with a CIDR. |
 | `'Daytona' object has no attribute 'create'`, or a message that the method moved to `v0`. | Version 2 of the SDK moved the sandbox API. Use `Daytona().v0` and import from `daytona.v0`, as in the script. |
-| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of a Daytona secret. Give the real key with `env_vars`. |
+| `` `MIRRORD_CI_API_KEY` is required `` or `` `MIRRORD_CI_API_KEY` does not contain a valid mirrord CI API key ``. | The variable holds the placeholder of a Daytona secret. Give the real key with `env_vars`. |
 
 For the problems on all platforms, see [Troubleshooting](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
 

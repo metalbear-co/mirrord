@@ -313,7 +313,7 @@ For the limits on all platforms, see [Behavior and limits](https://metalbear.com
 
 | Problem | Cause and fix |
 |---|---|
-| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable holds the placeholder of an E2B secret. Give the real key with `envs`. |
+| `` `MIRRORD_CI_API_KEY` is required `` or `` `MIRRORD_CI_API_KEY` does not contain a valid mirrord CI API key ``. | The variable holds the placeholder of an E2B secret. Give the real key with `envs`. |
 | A timeout when mirrord connects to the Kubernetes API. | The `network` setting of the sandbox blocks the API server, or the cluster blocks the sandbox. Allow the IP address of the API server in `network`, and allow the sandbox in the authorized networks of the cluster. |
 
 For the problems on all platforms, see [Troubleshooting](https://metalbear.com/mirrord/docs/use-cases/using-mirrord-with-ai/sandboxes#troubleshooting). The check script writes the output of `mirrord up` and the service to `/tmp/mirrord-up.log`.
