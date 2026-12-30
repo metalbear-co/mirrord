@@ -120,18 +120,19 @@ mirrord reports `mirrord operator was not found in the cluster.`, or, when your 
 
 ## mirrord reports `The operator couldn't start or connect to the agent`
 
-The Operator failed to start the session's agent, or to connect to it, and mirrord shows the Operator's reason. While mirrord waits for the agent, it prints a warning for each pod whose agent fails:
+The Operator couldn't start the session's agent or connect to it. While mirrord waits, it prints a warning with the Operator's reason for each failing pod:
 
 ```
 The operator couldn't start or connect to the agent for pod/my-namespace/my-app-7d4b9c6f5-x2k8q/my-app, and keeps trying: <reason>
 ```
 
-The Operator keeps trying, so the session still starts if the problem goes away in time. Otherwise, mirrord exits with the same message and reason, followed by a timeout such as `exceeded configured communication time limit`. The fix depends on the reason, and usually needs a cluster admin:
+The Operator keeps trying, so the session still starts if the problem goes away in time. Otherwise, mirrord exits with that error and reason, followed by a timeout such as `exceeded configured communication time limit`. Fixing the cause usually needs a cluster admin, so send them the full error message. Common causes include:
 
-* An admission policy denies the agent pod. The reason names the policy, for example `pods "mirrord-agent-b7x2k" is forbidden: ValidatingAdmissionPolicy 'restrict-pods' with binding 'restrict-pods' denied request: ...`. Change the policy to allow the agent pods, which have the label `operator.metalbear.co/type=agent` and [run in the Operator's namespace](../managing-mirrord/node-upgrades.md#agent-pods-and-nodes) by default. [Security](../managing-mirrord/security.md#im-a-security-engineer-evaluating-mirrord-for-teams-what-do-i-need-to-know) lists the capabilities and policy exclusions that agents need.
-* The cluster can't pull the agent image. The reason contains the Kubernetes error, such as `ErrImagePull`, `ImagePullBackOff`, or `ErrImageNeverPull`. Make sure that the cluster's nodes can pull the image. If you use an internal registry, it must have the agent image version that your Operator uses, as [Operator and agent images](../managing-mirrord/operator.md#operator-and-agent-images) describes. If the registry needs credentials, set `operator.imagePullSecrets` in the Operator's Helm values, which also applies to agent pods.
+* Admission policy denial: the reason names the policy, for example `pods "mirrord-agent-..." is forbidden: ValidatingAdmissionPolicy ...`. Update the policy to allow agent pods, which have the label `operator.metalbear.co/type=agent` and [run in the Operator's namespace](../managing-mirrord/node-upgrades.md#agent-pods-and-nodes) by default. [Security](../managing-mirrord/security.md#im-a-security-engineer-evaluating-mirrord-for-teams-what-do-i-need-to-know) lists the capabilities and policy exclusions that agents need.
+* Image pull failure: the reason contains a Kubernetes error such as `ErrImagePull`, `ImagePullBackOff`, or `ErrImageNeverPull`. Check that nodes can reach the image registry. If you use an internal registry, make sure it has the agent image version that your Operator uses, as [Operator and agent images](../managing-mirrord/operator.md#operator-and-agent-images) describes. If the registry needs credentials, set `operator.imagePullSecrets` in the Operator's Helm values, which also applies to agent pods.
+* Connection failure: the reason contains `failed to connect to the agent` or `opening a session connection to the agent timed out`. Check that no NetworkPolicy blocks traffic between the Operator and agent pods. If you use ephemeral agents with a service mesh, see [Agent connection fails or drops when using an ephemeral agent with a service mesh](#agent-connection-fails-or-drops-when-using-an-ephemeral-agent-with-a-service-mesh).
 
-To see the reason, you need mirrord CLI `3.298.0` or later and Operator `3.245.0` or later. If either is older, you see only the timeout, so upgrade it. Sessions that use `copy_target` and multi-cluster sessions also show only the timeout. For those, look for `Failed to spawn an agent` in the [Operator's logs](collecting-logs.md#operator), on the target's cluster.
+If mirrord shows only a timeout with no reason, search the [Operator's logs](collecting-logs.md#operator) for `Failed to spawn an agent` (on the target's cluster in multi-cluster mode). Showing the reason in mirrord requires mirrord CLI `3.298.0` or later (`3.301.0` or later with `mirrord login`) and Operator `3.245.0` or later. Sessions that use `copy_target` and multi-cluster sessions show only the timeout.
 
 ## My local process encounters unexpected certificate validation errors
 
