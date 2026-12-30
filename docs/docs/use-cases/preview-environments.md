@@ -273,7 +273,7 @@ Every service is checked first. If any check fails, the command exits non-zero a
 * two previewed services share a [database branch](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload) and ask for it with different copy modes (mirrord `3.295.0` or later)
 * a `config_patch` is invalid, or requests a feature the operator doesn't support
 * a key of `migrations` names no `dbBranches` entry of the workload, or an entry whose database runs no migrations, or the workload has no `dbBranches` at all
-* `migrations` has no entry id and the workload doesn't have [exactly one SQL entry](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload)
+* `migrations` has no entry id and the workload doesn't have [exactly one SQL entry](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload), not counting a ClickHouse entry next to other SQL entries
 * `migrations` names an entry that sets no database `name` on the `MirrordSplitConfig`
 * `migrations` of a branched entry has nothing to run, such as `flavor: flyway` without `path` or `locations`, or its `path` is missing or over the upload limit, also when a `config_patch` sets it
 
