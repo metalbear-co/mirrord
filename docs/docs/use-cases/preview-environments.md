@@ -385,7 +385,7 @@ An app that builds absolute URLs, such as redirects or OAuth callbacks, should r
       --cert=wildcard.crt --key=wildcard.key -n mirrord
     ```
 
-5.  Allow only share-ingress to reach port `4981` of the operator, for example with a NetworkPolicy. Share-ingress sends visitors' requests to that port, which doesn't authenticate its callers.
+5.  Allow only share-ingress to reach port `4981` of the operator, for example with a NetworkPolicy. Share-ingress sends visitors' requests to that port, which doesn't authenticate its callers. A NetworkPolicy that selects the operator's pods must also allow its other ports. With `operator.hostNetwork`, restrict the port in the node security group instead.
 
     If the two charts are installed in different namespaces, set `shareIngress.operatorUrl` in the share-ingress chart to `https://mirrord-operator.<operator namespace>.svc:4981`, and `operator.shareIngress.serviceUrl` in the operator chart to `http://mirrord-share-ingress.<share-ingress namespace>.svc`.
 
