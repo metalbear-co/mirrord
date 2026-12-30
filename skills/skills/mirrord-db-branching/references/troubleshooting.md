@@ -139,7 +139,7 @@ MongoDB uses JSON-based filter syntax, not SQL. Filters must be valid MongoDB qu
 
 ## Schema migrations rejected
 
-`migrations` requires the branch `name` to be set and is only available for MySQL, MariaDB, PostgreSQL, and MSSQL. A migration that conflicts with one already applied to the branch fails your session only; the branch stays usable.
+`migrations` requires the branch `name` to be set and is only available for MySQL, MariaDB, PostgreSQL, CockroachDB, and MSSQL, and for ClickHouse with the `container` flavor. A migration that conflicts with one already applied to the branch fails your session only; the branch stays usable.
 
 ## Flyway/Liquibase refuses to migrate a schema-mode branch
 

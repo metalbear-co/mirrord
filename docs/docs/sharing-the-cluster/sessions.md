@@ -87,8 +87,9 @@ closes a session someone is actively using, and it is unset by default.
 
 ```yaml
 operator:
-  ## How long a session may wait for its first client connection. Default: 180.
-  sessionSetupDeadlineSeconds: 180
+  ## How long a session may wait for its first client connection.
+  ## Default: 480, or 180 before operator `3.252.0`.
+  sessionSetupDeadlineSeconds: 480
 
   ## How long a connected session may go unused before it is closed. Default: 30.
   sessionUnusedTtlSeconds: 30
@@ -125,8 +126,9 @@ that owns them. Both go through the same two phases, so there is a matching pair
 ```yaml
 operator:
   multiCluster:
-    ## How long the session may wait for its first client connection. Default: 180.
-    sessionSetupDeadlineSeconds: 180
+    ## How long the session may wait for its first client connection.
+    ## Default: 480, or 180 before operator `3.252.0`.
+    sessionSetupDeadlineSeconds: 480
 
     ## How long it may go unused once a client has connected. Default: 60.
     sessionTtlSeconds: 60
@@ -145,6 +147,7 @@ it on every other cluster.
 | Symptom | Value to raise |
 | --- | --- |
 | Sessions fail while starting, with `Session not found` or `is being deleted` | `sessionSetupDeadlineSeconds` |
+| Sessions fail while starting, with `the previous queue split of this target is still being shut down after 300 seconds` | None. The target's old pods took too long to stop, so try again once they are gone. |
 | Sessions drop for clients on slow or unreliable networks | `sessionUnusedTtlSeconds` |
 | Sessions drop mid-use, with `Layer Communication Timeout` in the Operator log | `communicationTimeoutMillis` |
 
@@ -156,8 +159,12 @@ Three values work best within these ranges:
 | Value | Range | Reason |
 | --- | --- | --- |
 | `sessionUnusedTtlSeconds` | 6 or more | Activity is recorded every 3 seconds, so a shorter TTL can lapse between two updates while the client is still connected. The Operator raises anything lower to 6. |
-| `sessionSetupDeadlineSeconds` | Above 150 with queue splitting | Queue splitting waits up to 150 seconds for the target's pods to become ready. |
+| `sessionSetupDeadlineSeconds` | 480 or more with queue splitting in multi-cluster | A split may take 150 seconds to start, after waiting up to 300 seconds for the previous split of the same target to shut down. |
 | `maxSessionTimeSeconds` | Above `sessionSetupDeadlineSeconds` | A cap below the setup deadline reaches sessions before a client can connect to them. The Operator logs a warning on startup. |
+
+Clusters are set up one after another, so use a higher setup deadline when sessions split queues on
+more than two clusters, or when copied pods are slow to start. Before operator `3.252.0`, the wait
+for the previous split counted against the 150 seconds of the start.
 
 The unused TTL and the setup deadline cover separate phases, so they can be set independently.
 

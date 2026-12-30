@@ -1734,6 +1734,11 @@ impl From<OperatorApiError> for CliError {
                     format!("migrations archive {path} too large: {size}/{limit} bytes"),
                 )
             }
+            error @ (OperatorApiError::MigrationsUploadTooLarge { .. }
+            | OperatorApiError::MigrationsRemote(..)) => Self::OperatorBranchCreationFailed(
+                OperatorOperation::DbBranching,
+                error.to_string(),
+            ),
         }
     }
 }

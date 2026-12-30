@@ -118,6 +118,22 @@ If private networking is enabled, it is likely due to firewall rules blocking th
 
 mirrord reports `mirrord operator was not found in the cluster.`, or, when your configuration sets `operator: true`, `finding operator failed with ApiError: service unavailable`. If the cluster uses an overlay CNI such as Calico, the API server can't reach the IP addresses of pods, so it can't reach the Operator. To check, run `kubectl describe apiservice v1.operator.metalbear.co`. In this case, the APIService's `Available` condition is `False`, with the reason `FailedDiscoveryCheck` and a message that includes `Address is not allowed`. To fix this, run the Operator on the host network, as [EKS with an overlay CNI](../managing-mirrord/operator.md#eks-with-an-overlay-cni) describes.
 
+## mirrord reports `The operator couldn't start or connect to the agent`
+
+The Operator couldn't start the session's agent or connect to it. While mirrord waits, it prints a warning with the Operator's reason for each failing pod:
+
+```
+The operator couldn't start or connect to the agent for pod/my-namespace/my-app-7d4b9c6f5-x2k8q/my-app, and keeps trying: <reason>
+```
+
+The Operator keeps trying, so the session still starts if the problem goes away in time. Otherwise, mirrord exits with that error and reason, followed by a timeout such as `exceeded configured communication time limit`. Fixing the cause usually needs a cluster admin, so send them the full error message. Common causes include:
+
+* Admission policy denial: the reason names the policy, for example `pods "mirrord-agent-..." is forbidden: ValidatingAdmissionPolicy ...`. Update the policy to allow agent pods, which have the label `operator.metalbear.co/type=agent` and [run in the Operator's namespace](../managing-mirrord/node-upgrades.md#agent-pods-and-nodes) by default. [Security](../managing-mirrord/security.md#im-a-security-engineer-evaluating-mirrord-for-teams-what-do-i-need-to-know) lists the capabilities and policy exclusions that agents need.
+* Image pull failure: the reason contains a Kubernetes error such as `ErrImagePull`, `ImagePullBackOff`, or `ErrImageNeverPull`. Check that nodes can reach the image registry. If you use an internal registry, make sure it has the agent image version that your Operator uses, as [Operator and agent images](../managing-mirrord/operator.md#operator-and-agent-images) describes. If the registry needs credentials, set `operator.imagePullSecrets` in the Operator's Helm values, which also applies to agent pods.
+* Connection failure: the reason contains `failed to connect to the agent` or `opening a session connection to the agent timed out`. Check that no NetworkPolicy blocks traffic between the Operator and agent pods. If you use ephemeral agents with a service mesh, see [Agent connection fails or drops when using an ephemeral agent with a service mesh](#agent-connection-fails-or-drops-when-using-an-ephemeral-agent-with-a-service-mesh).
+
+If mirrord shows only a timeout with no reason, search the [Operator's logs](collecting-logs.md#operator) for `Failed to spawn an agent` (on the target's cluster in multi-cluster mode). Showing the reason in mirrord requires mirrord CLI `3.298.0` or later (`3.301.0` or later with `mirrord login`) and Operator `3.245.0` or later. Sessions that use `copy_target` and multi-cluster sessions show only the timeout. Targetless sessions also show only the timeout, except when creating the agent pod fails at once (such as an admission policy denial): mirrord then exits with `Failed to start session` and the reason.
+
 ## My local process encounters unexpected certificate validation errors
 
 When running processes locally versus in a container within Kubernetes, some languages handle certificate validation differently. For instance, a Go application on macOS will use the macOS Keychain for certificate validation, whereas the same application in a container will use different API calls. This discrepancy can lead to unexpected certificate validation errors when using tools like mirrord.
@@ -138,7 +154,7 @@ Other alternatives are to either disable certificate validation in your applicat
 
 ## Agent connection fails or drops when using an ephemeral agent with a service mesh
 
-When running the agent as an [ephemeral container](https://metalbear.com/mirrord/docs/config#agent.ephemeral), the agent shares the network stack with the target pod. This means that incoming connections to the agent are handled by the service mesh, which might drop it for various reasons (lack of TLS, not HTTP, etc.) To work around that, set the agent.port to be static using `agent.port` in values.yaml when installing the operator, then add a port exclusion for the agent port in your service mesh's configuration. For example, if you use Istio and have set the agent port to 5000, you can add the following annotation for exclusion:
+When running the agent as an [ephemeral container](https://metalbear.com/mirrord/docs/config#agent.ephemeral), the agent shares the network stack with the target pod. This means that incoming connections to the agent are handled by the service mesh, which might drop it for various reasons (lack of TLS, not HTTP, etc.) To work around that, set the agent.port to be static using `agent.port` in values.yaml when installing the operator, then add a port exclusion for the agent port in your service mesh's configuration. For example, if you use Istio and have set the agent port to 50000, you can add the following annotation for exclusion:
 
 ```
 traffic.sidecar.istio.io/excludeInboundPorts: '50000'
