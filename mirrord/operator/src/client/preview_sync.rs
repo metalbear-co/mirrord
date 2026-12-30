@@ -6,7 +6,7 @@ use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, FileType, Permissions},
-    io,
+    io::{self, Read},
     ops::Not,
     path::{Path, PathBuf},
     time::Duration,
@@ -564,7 +564,7 @@ impl TreeListing {
     ///
     /// Fails with [`io::ErrorKind::FileTooLarge`] as soon as the archive exceeds
     /// [`TreeUpload::MAX_BYTES`], and before it reads anything when the files are too large to
-    /// ever fit, so a huge file is never read into memory.
+    /// ever fit.
     pub fn pack_upload(&self, local: &Path) -> io::Result<TreeUpload> {
         /// The most that the deflate format can shrink its input by.
         const MAX_COMPRESSION_RATIO: u64 = 1032;
@@ -753,8 +753,9 @@ impl io::Write for ArchiveBuffer {
 /// Packs `paths`, listed under `local`, into `encoder` as the tar stream of entry `index`, with
 /// the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as symlinks.
 ///
-/// Reads each file whole before it writes its header, so the declared size is the size of what
-/// the stream holds even when the file changes meanwhile.
+/// Streams each file, so a large one is never in memory whole. A file that changes meanwhile is cut
+/// or padded with zeros to the size that its header declares, as GNU tar does, so the rest of the
+/// stream stays readable.
 fn pack_paths<'a>(
     index: u32,
     local: &Path,
@@ -785,11 +786,13 @@ fn pack_paths<'a>(
             let target = fs::read_link(&source).map_err(at(&source))?;
             builder.append_link(&mut header, &listed.path, target)?;
         } else {
-            let contents = fs::read(&source).map_err(at(&source))?;
+            let file = File::open(&source).map_err(at(&source))?;
+            let size = file.metadata().map_err(at(&source))?.len();
             files += 1;
-            bytes += contents.len() as u64;
-            header.set_size(contents.len() as u64);
-            builder.append_data(&mut header, &listed.path, contents.as_slice())?;
+            bytes += size;
+            header.set_size(size);
+            let contents = file.chain(io::repeat(0)).take(size);
+            builder.append_data(&mut header, &listed.path, contents)?;
         }
     }
 
