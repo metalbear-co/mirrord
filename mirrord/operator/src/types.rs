@@ -172,6 +172,16 @@ pub const SESSION_ID_HEADER: &str = "x-session-id";
 /// [`NewOperatorFeature::ConnectParamsInHeader`]: crate::crd::NewOperatorFeature::ConnectParamsInHeader
 pub const CONNECT_PARAMS_HEADER: &str = "x-mirrord-connect-params";
 
+/// Name of HTTP header, with value `true`, that marks the intproxy's connection as the one that
+/// takes the session's share links through the operator
+/// ([`NewOperatorFeature::LocalShareViaOperator`]).
+///
+/// The CLI also connects to the session, to set it up, but only the intproxy holds the
+/// application's listeners, so only the intproxy sends this header. An older operator ignores it.
+///
+/// [`NewOperatorFeature::LocalShareViaOperator`]: crate::crd::NewOperatorFeature::LocalShareViaOperator
+pub const SHARE_SINK_HEADER: &str = "x-mirrord-share-sink";
+
 /// Code returned in error responses from the operator, when reconnecting to a session is no longer
 /// possible.
 ///

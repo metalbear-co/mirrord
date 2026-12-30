@@ -6,6 +6,7 @@ use std::{collections::HashMap, ops::Not, path::Path};
 use kube::{ResourceExt, api::DynamicObject};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio_retry::{RetryIf, strategy::ExponentialBackoff};
 
 use super::error::OperatorInstallError;
 
@@ -48,6 +49,10 @@ const MIN_OPERATOR_VERSION: semver::Version = semver::Version::new(3, 197, 0);
 /// Required by helm to adopt an object. Most chart templates already set it, but not all of them
 /// (e.g. the CRDs).
 const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+
+/// How many times a download is tried again after it fails, for a connection that stalls or drops
+/// by chance.
+const DOWNLOAD_RETRIES: usize = 2;
 
 /// The parts of a helm repository `index.yaml` needed to find the latest chart version.
 #[derive(Deserialize)]
@@ -110,25 +115,44 @@ pub(super) fn read_manifest(path: &Path) -> Result<String, OperatorInstallError>
     })
 }
 
-/// GETs `url`, returning `None` if it does not exist.
+/// Downloads `url`, returning `None` if it does not exist.
+///
+/// Tries again when the network or the server fails, or when the server gets too many requests, but
+/// not when it refuses the request for another reason.
 async fn fetch(http: &reqwest::Client, url: &str) -> Result<Option<String>, OperatorInstallError> {
-    let fetch_error = |source| OperatorInstallError::Fetch {
+    // 1 second, then 2.
+    let delays = ExponentialBackoff::from_millis(2)
+        .factor(500)
+        .take(DOWNLOAD_RETRIES);
+
+    RetryIf::start(
+        delays,
+        || async {
+            get(http, url)
+                .await
+                .inspect_err(|error| tracing::debug!(?error, url, "failed to download"))
+        },
+        |error: &reqwest::Error| {
+            error.status().is_none_or(|status| {
+                status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            })
+        },
+    )
+    .await
+    .map_err(|source| OperatorInstallError::Fetch {
         url: url.to_owned(),
         source,
-    };
+    })
+}
 
-    let response = http.get(url).send().await.map_err(fetch_error)?;
+/// GETs `url` without the retries of [`fetch`], returning `None` if it does not exist.
+async fn get(http: &reqwest::Client, url: &str) -> reqwest::Result<Option<String>> {
+    let response = http.get(url).send().await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
 
-    response
-        .error_for_status()
-        .map_err(fetch_error)?
-        .text()
-        .await
-        .map(Some)
-        .map_err(fetch_error)
+    response.error_for_status()?.text().await.map(Some)
 }
 
 /// The objects of the operator manifest, in the order helm installs them.

@@ -161,8 +161,8 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
   a config change updates those instead. GitBook's Documentation and Guides spaces sync `docs/` and `guides/` on
   `main`, so an edit reaches the site once GitBook imports its merge commit, even when the change it documents isn't
   released yet. A pull request into `main` from a branch of this repository gets a GitBook preview. `mirrord mcp`
-  embeds `docs/docs` when it's built, so an edit there reaches it only with the next release. `docs/AGENTS.md` says how
-  to check that GitBook imported a merge, and what to do when an import fails.
+  embeds `docs/docs` and `guides/guides` when it's built, so an edit there reaches it only with the next release.
+  `docs/AGENTS.md` says how to check that GitBook imported a merge, and what to do when an import fails.
 - `skills/` came from `metalbear-co/skills`, which keeps its earlier history. Users install the skills from that
   repository, so `publish-skills.yaml` copies `skills/` there on every merge to `main` that changes it, and the next
   copy replaces a change made in that repository directly. `mirrord mcp` embeds `skills/skills` when it's built

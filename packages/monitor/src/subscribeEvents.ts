@@ -57,6 +57,8 @@ const MODE_LABELS: Record<string, string> = {
   steal: 'stolen',
   mirror: 'mirrored',
   filtered: 'filtered',
+  // A share-link visitor's request, which the operator delivered to the session itself.
+  share: 'shared',
 }
 
 export function labelForType(type: string): string | null {

@@ -70,7 +70,7 @@ use nix::{
     fcntl::{self, AT_FDCWD, AtFlags, OFlag, OpenHow, ResolveFlag},
     sys::stat::{FileStat, Mode, fstat, fstatat},
 };
-use tracing::warn;
+use tracing::{debug, warn};
 
 /// A directory a client opened, which relative paths in its later requests resolve against.
 #[derive(Debug)]
@@ -139,6 +139,16 @@ impl Resolver {
 
             match fcntl::openat2(AT_FDCWD, "/", how) {
                 Ok(_) => Self::Kernel,
+                // A kernel older than 5.6 is what the userspace walk is for. Sandboxes such as AWS
+                // Lambda's start an agent for every invocation, so a warning here would repeat in
+                // every one of them.
+                Err(error @ Errno::ENOSYS) => {
+                    debug!(
+                        %error,
+                        "openat2(2) is unavailable, file requests resolve their paths in userspace"
+                    );
+                    Self::Userspace
+                }
                 Err(error) => {
                     warn!(
                         %error,

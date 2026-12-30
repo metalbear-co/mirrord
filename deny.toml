@@ -21,6 +21,10 @@ ignore = [
   "RUSTSEC-2026-0543", # chrono
   "RUSTSEC-2026-0555", # chrono-tz
   "RUSTSEC-2026-0559", # chrono-tz-build
+  # eventsource-stream panics on an event stream that starts with a UTF-8 byte order mark, and no release has the
+  # fix. We read streams only from intproxy's session monitor, the operator, and sessions-manager, which all write
+  # them with axum's `Sse`, and that never sends the mark. Remove this entry once a fixed release is out.
+  "RUSTSEC-2026-0733",
 ]
 
 [licenses]
@@ -78,4 +82,5 @@ allow-git = [
   "https://github.com/metalbear-co/null-terminated.rs",
   "https://github.com/metalbear-co/stork",
   "https://github.com/metalbear-co/dotnot",
+  "https://github.com/metalbear-co/frida-rust",
 ]

@@ -125,6 +125,7 @@ To check the connection, ask the agent to validate your `mirrord-up.yaml` or `.m
 
 - `mirrord://info`: the installed mirrord version. The docs and skills the server answers from are those of that version.
 - `mirrord://docs/<path>`: each docs page.
+- `mirrord://guides/<path>`: each [guide](https://metalbear.com/mirrord/docs/guides), from mirrord `3.301.0`. `search_docs` and `read_doc` also cover the guides from that version.
 - `mirrord://skills/<name>`: each skill. Each skill is also an MCP prompt.
 
 ## What the server tells the agent

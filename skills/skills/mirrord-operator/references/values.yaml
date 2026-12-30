@@ -299,15 +299,24 @@ operator:
   # Requires the `mirrord-share-ingress` chart deployed with a matching `shareDomain`. Previews
   # also require `previewEnv: true`.
   shareIngress:
-    # Domain that preview and local share hosts are minted under, as `<slug>.<shareDomain>`,
-    # entered without a leading "*." wildcard. When empty, no share host is minted and neither
-    # previews nor local sessions are shareable by link.
+    # Domain that preview and local share hosts are minted under, entered without a leading "*."
+    # wildcard. Every shareable preview gets a per-service host `<service>--<key>-<random>.<shareDomain>`
+    # (or `<service>--<key>.<shareDomain>` with `stableSlugs: true`). The key's first shareable
+    # session also receives the key-level global host `<key>-<random>.<shareDomain>` (or
+    # `<key>.<shareDomain>`) for its lifetime and across replacements; existing siblings do not
+    # take it over when that session stops or expires. When empty, no share host is minted and
+    # neither previews nor local sessions are shareable by link.
     shareDomain: ""
-    # Mint share hosts without the random suffix, as `<sanitized key>.<shareDomain>` (the key
-    # lowercased, other characters turned into "-"), so a link can be built from the session key
-    # alone - for example by a PR bot from the PR number. One live session per host on the
-    # cluster: a second session whose key gives the same host fails at creation, naming the
-    # session that holds it. Sessions that already have a host keep it. The links become
+    # Mint preview share hosts without the random suffix, as `<service>--<key>.<shareDomain>`
+    # (plus `<key>.<shareDomain>` on the key's first shareable session), so links can be built from
+    # the service name and session key before the preview starts - for example by a PR bot. DNS
+    # labels are capped at 63 characters: when `<service>` and `<key>` fit within 61 characters
+    # combined, the label is `<service>--<key>` unchanged; when they exceed 61 characters, both
+    # sides are truncated to a 53-character shared budget and a deterministic 6-character hash of
+    # the full sanitized service and key is appended (`<trunc_service>--<trunc_key>--<hash>`) so
+    # long names sharing a prefix stay distinct. One live session per host on the cluster: a second
+    # session targeting a workload with the same name under the same key fails at creation, naming
+    # the session that holds it. Sessions that already have a host keep it. The links become
     # guessable, so only enable this when the ingress in front of `mirrord-share-ingress`
     # authenticates every request.
     # Local share hosts always get the random suffix, whatever this is set to.

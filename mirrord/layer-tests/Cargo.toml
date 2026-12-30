@@ -34,6 +34,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 fancy-regex.workspace = true
+http.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

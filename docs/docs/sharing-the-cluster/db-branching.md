@@ -185,7 +185,7 @@ The operator puts them on the branch database pod and, from operator 3.219.0 on,
 
 ## Reaching a Branch From Another Cluster
 
-Apps in a cluster that isn't connected to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Connected clusters don't need it: their sessions reach the branch through the operators.
+Apps in a cluster that isn't connected to the branch's cluster in a [multi-cluster setup](../using-mirrord/multi-cluster.md#database-branching-in-multi-cluster) can use a branch through a Service of your own in front of the branch pod, such as an internal load balancer that the other cluster reaches over your network. Connected clusters don't need it: sessions run from the branch's cluster, and [previews on another cluster](../using-mirrord/multi-cluster.md#previews-with-a-branch-on-another-cluster) reach the branch through the operators.
 
 Every branch pod carries the label `db-owner-name`, set to the name of its branch resource. Among the pods the operator creates, only the branch pod carries it, so a Service that selects it reaches that branch's pod and not the pods of the branch's copy and migration Jobs. Don't set `db-owner-name` in `dbPod.labels`. The name comes from the branch's `type`, `id`, and target namespace (for PostgreSQL, `additional_databases` can change it too). So with mirrord CLI `3.267.0` or later and operator `3.150.0` or later on the branch's cluster, a branch created again for the same `id` gets the same name, and the Service reaches the new branch without a change. Use it for branches in the target's namespace: with [`namespace: true`](#a-namespace-per-key), the operator deletes the branch's namespace, and a Service in it, soon after the last branch there is gone.
 
@@ -288,7 +288,7 @@ operator:
         runAsGroup: 999
         runAsNonRoot: true
         fsGroup: 999
-        # Only for the stock Liquibase image: see below.
+        # Only for the `liquibase/liquibase` image: see below.
         supplementalGroups: [1001]
         seccompProfile:
           type: RuntimeDefault
@@ -298,7 +298,7 @@ operator:
           drop: ["ALL"]
 ```
 
-Migration Jobs get the same pod context, so the migration container runs as uid 999 too. The stock Flyway image works as it. The stock Liquibase image keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
+Migration Jobs get the same pod context, so the migration container runs as uid 999 too. From operator `3.248.0`, the default Flyway and Liquibase images work as it. The `liquibase/liquibase` image, the Liquibase default before `3.248.0` and what a registry mirror of it still serves after, keeps its install in a directory only its own group, 1001, can read, so it needs `supplementalGroups: [1001]`. A migration image of your own has to work as uid 999.
 
 Other engines need their image's own uid:
 
@@ -703,6 +703,7 @@ A session asks for every entry with `"*"`, or for some of them by id:
 * An id that matches no entry fails the session, naming the ids the workload has. A workload with no `dbBranches` gives no branches, and the session continues without them, unless it requests `migrations` (below).
 * Inline entries in `mirrord.json` win entirely: with them, the session ignores the workload's `dbBranches` and says which `MirrordSplitConfig` it passed over.
 * The branch id is the entry id plus the session key (`orders-pg-a1b2c3`), so every service started under one key that points at the same entry shares one branch. The first session creates it from its own entry; later ones attach, and only their copy mode is checked: a service whose entry asks for a different mode than the branch was created with fails, naming the service that created it. `mirrord up` compares the copy modes its services ask for on these entries, and fails before any of them starts. `mirrord preview up` and `mirrord preview sync` do the same from mirrord `3.295.0`. Two sessions that ask for the same branch at once end up on one branch.
+* A session can ask for one of the `allowedModes` instead of the entry's `copy.mode`, for example with [`db_branching`](../using-mirrord/multiple-concurrent-sessions.md#custom-modes) in `mirrord up`. The rest of the entry stays the same, with one exception from operator `3.250.0`: a session that switches an entry to `empty` gets it without the entry's `copy.tables` or `copy.collections`. An entry whose own mode is `empty` keeps them.
 * Each branch records the source it was copied from (host, port, database) in its status, as far as the operator can see it without reading Secrets. When two branches under one key were copied from the same database, the session that got the second one is told; if they were meant to be one branch, give both entries the same id.
 * The feature needs a mirrord Operator that resolves `dbBranches`; against an older one the session fails before it starts, naming the operator version.
 

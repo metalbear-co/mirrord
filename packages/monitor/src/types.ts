@@ -97,6 +97,7 @@ export type PreviewPhase =
   | 'ready'
   | 'failed'
   | 'idle'
+  | 'paused'
   | 'unknown'
 
 export interface OperatorPreviewSession {
