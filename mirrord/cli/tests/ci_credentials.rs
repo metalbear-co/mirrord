@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
 use std::{
-    ffi::OsStr, ops::Not, os::unix::ffi::OsStrExt, process::Output, sync::Arc, time::Duration,
+    assert_matches, ffi::OsStr, ops::Not, os::unix::ffi::OsStrExt, process::Output, sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -151,6 +152,23 @@ fn sent_certificate(headers: &HeaderMap) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+/// A new CI API key as the user sets it, and the DER-encoded certificate in it.
+fn ci_api_key() -> (String, Vec<u8>) {
+    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let certificate = CertificateParams::default().self_signed(&key_pair).unwrap();
+    let credentials: Credentials = serde_json::from_value(json!({
+        "certificate": certificate.pem(),
+        "key_pair": key_pair.serialize_pem()
+    }))
+    .unwrap();
+    let supplied_certificate = credentials.as_ref().encode_der().unwrap();
+    let encoded_key = CiApiKey::V1(credentials)
+        .encode_as_url_safe_string()
+        .unwrap();
+
+    (encoded_key, supplied_certificate)
+}
+
 struct Fixture {
     directory: TempDir,
     requests: Arc<Mutex<Requests>>,
@@ -249,6 +267,32 @@ impl Fixture {
             .await
             .expect("CI credential selection should not hang")
             .unwrap()
+    }
+
+    /// Runs `mirrord exec` with `env` added to its environment, which otherwise has no variable
+    /// that marks a CI runner.
+    async fn run_exec(&self, api_key: Option<&str>, env: &[(&str, &str)]) -> Output {
+        let mut command = self.base_command(api_key.map(OsStr::new));
+        command.envs(env.iter().copied()).args([
+            "exec",
+            "--config-file",
+            "mirrord.toml",
+            "--no-telemetry",
+            "--disable-version-check",
+            "--",
+            "/bin/true",
+        ]);
+        timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("exec credential selection should not hang")
+            .unwrap()
+    }
+
+    /// Adds `config` to the mirrord config that the CLI runs with.
+    fn extend_config(&self, config: &str) {
+        let path = self.directory.path().join("mirrord.toml");
+        let extended = std::fs::read_to_string(&path).unwrap() + config;
+        std::fs::write(path, extended).unwrap();
     }
 
     async fn run_port_forward(&self, api_key: Option<&str>) -> Output {
@@ -395,13 +439,7 @@ async fn ci_commands_preserve_credentials_and_metadata(
 }
 
 #[rstest]
-#[case::capability_gated(
-    json!({
-        "supported_features": ["ExtendableUserCredentials"],
-        "gated_features": [{"feature": "KeylessCi", "required_plan": "team"}]
-    }),
-    MISSING_KEY
-)]
+#[case::capability_gated(Operator::Gated.feature_fields(), MISSING_KEY)]
 #[case::capability_absent(
     json!({"supported_features": ["ExtendableUserCredentials"]}),
     OPERATOR_TOO_OLD
@@ -485,6 +523,99 @@ async fn malformed_ci_key_does_not_fall_back_to_ordinary_credentials(
     assert!(requests.unexpected.is_empty());
 }
 
+/// How the operator treats CI sessions without a key.
+enum Operator {
+    /// Its plan includes them.
+    Keyless,
+
+    /// Its plan doesn't include them, and it says so.
+    Gated,
+}
+
+impl Operator {
+    fn feature_fields(&self) -> Value {
+        match self {
+            Self::Keyless => {
+                json!({"supported_features": ["ExtendableUserCredentials", "KeylessCi"]})
+            }
+            Self::Gated => json!({
+                "supported_features": ["ExtendableUserCredentials"],
+                "gated_features": [{"feature": "KeylessCi", "required_plan": "team"}]
+            }),
+        }
+    }
+}
+
+/// What `mirrord exec` should do in a case of [`exec_starts_ci_session_on_ci_runner`].
+enum ExecOutcome {
+    CiSession,
+
+    OrdinarySession,
+
+    /// It fails because the key is missing, before it signs in to the operator, so it takes no
+    /// seat.
+    Refused,
+}
+
+const NO_RUNNER: &[(&str, &str)] = &[];
+const RUNNER: &[(&str, &str)] = &[("CI", "true")];
+const RUNNER_OPTED_OUT: &[(&str, &str)] = &[("CI", "true"), ("MIRRORD_CI_AUTO_DETECT", "false")];
+const CONFIG_OPTED_OUT: &str = "[ci]\nauto_detect = false\n";
+
+/// `mirrord exec` becomes a CI session on a CI runner, so that the runner takes no seat.
+#[rstest]
+#[case::keyless(Operator::Keyless, RUNNER, "", false, ExecOutcome::CiSession)]
+#[case::gated(Operator::Gated, RUNNER, "", false, ExecOutcome::Refused)]
+#[case::with_key(Operator::Gated, RUNNER, "", true, ExecOutcome::CiSession)]
+#[case::env_opt_out(
+    Operator::Keyless,
+    RUNNER_OPTED_OUT,
+    "",
+    false,
+    ExecOutcome::OrdinarySession
+)]
+#[case::config_opt_out(
+    Operator::Keyless,
+    RUNNER,
+    CONFIG_OPTED_OUT,
+    false,
+    ExecOutcome::OrdinarySession
+)]
+#[case::no_runner(Operator::Keyless, NO_RUNNER, "", false, ExecOutcome::OrdinarySession)]
+#[tokio::test]
+async fn exec_starts_ci_session_on_ci_runner(
+    #[case] operator: Operator,
+    #[case] env: &[(&str, &str)],
+    #[case] extra_config: &str,
+    #[case] with_key: bool,
+    #[case] expected: ExecOutcome,
+) {
+    let fixture = Fixture::new(operator.feature_fields()).await;
+    fixture.extend_config(extra_config);
+    let api_key = with_key.then(|| ci_api_key().0);
+
+    let output = fixture.run_exec(api_key.as_deref(), env).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success().not());
+
+    let requests = fixture.requests.lock().await;
+    assert!(requests.unexpected.is_empty(), "{:?}", requests.unexpected);
+
+    match expected {
+        ExecOutcome::CiSession => {
+            assert_matches!(requests.connections.as_slice(), [(Value::Object(_), _)]);
+        }
+        ExecOutcome::OrdinarySession => {
+            assert_matches!(requests.connections.as_slice(), [(Value::Null, _)]);
+        }
+        ExecOutcome::Refused => {
+            assert!(stderr.contains(MISSING_KEY), "{stderr}");
+            assert!(requests.credential_kinds.is_empty());
+            assert!(requests.connections.is_empty());
+        }
+    }
+}
+
 #[rstest]
 #[case::with_key(true)]
 #[case::without_key(false)]
@@ -494,17 +625,7 @@ async fn port_forward_uses_ci_key_only_when_provided(#[case] with_key: bool) {
         "supported_features": ["ExtendableUserCredentials"]
     }))
     .await;
-    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let certificate = CertificateParams::default().self_signed(&key_pair).unwrap();
-    let credentials: Credentials = serde_json::from_value(json!({
-        "certificate": certificate.pem(),
-        "key_pair": key_pair.serialize_pem()
-    }))
-    .unwrap();
-    let supplied_certificate = credentials.as_ref().encode_der().unwrap();
-    let encoded_key = CiApiKey::V1(credentials)
-        .encode_as_url_safe_string()
-        .unwrap();
+    let (encoded_key, supplied_certificate) = ci_api_key();
 
     let output = fixture
         .run_port_forward(with_key.then_some(encoded_key.as_str()))
@@ -537,17 +658,7 @@ async fn session_stop_uses_ci_key_only_when_provided(#[case] with_key: bool) {
         "supported_features": ["ExtendableUserCredentials"]
     }))
     .await;
-    let key_pair = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let certificate = CertificateParams::default().self_signed(&key_pair).unwrap();
-    let credentials: Credentials = serde_json::from_value(json!({
-        "certificate": certificate.pem(),
-        "key_pair": key_pair.serialize_pem()
-    }))
-    .unwrap();
-    let supplied_certificate = credentials.as_ref().encode_der().unwrap();
-    let encoded_key = CiApiKey::V1(credentials)
-        .encode_as_url_safe_string()
-        .unwrap();
+    let (encoded_key, supplied_certificate) = ci_api_key();
 
     for stop_args in [["--id", "1"].as_slice(), ["--all"].as_slice()] {
         let output = fixture

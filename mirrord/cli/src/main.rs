@@ -43,7 +43,8 @@
 //! instead of [`tokio::process::Command`].
 //!
 //! - When the env var `MIRRORD_CI_API_KEY` is set, `exec` actually becomes `mirrord ci start
-//!   --foreground`.
+//!   --foreground`. Without the key, it runs the same way on a CI runner that it detects, unless
+//!   `ci.auto_detect` is `false` (see [`MirrordCi::detect`]).
 //!
 //! #### operator vs no operator `exec`
 //!
@@ -1017,7 +1018,7 @@ async fn exec(
     watch: drain::Watch,
     user_data: &mut UserData,
     progress: &mut ProgressTracker,
-    mirrord_for_ci: Option<MirrordCi>,
+    mut mirrord_for_ci: Option<MirrordCi>,
 ) -> CliResult<()> {
     ensure_not_nested()?;
 
@@ -1056,6 +1057,18 @@ async fn exec(
         progress.warning(&warning);
     }
     result?;
+
+    // A `mirrord exec` with a CI API key arrives here as `mirrord ci start`.
+    if mirrord_for_ci.is_none()
+        && let Some(detected) = MirrordCi::detect(&config.ci)?
+    {
+        progress.info(
+            "Detected a CI runner, so this run is handled like `mirrord ci start --foreground`. \
+             Set `MIRRORD_CI_AUTO_DETECT=false` to run an ordinary session instead, which may take \
+             a seat.",
+        );
+        mirrord_for_ci = Some(detected);
+    }
 
     let _local_redis: Option<local_redis::LocalRedis> = if let Some(redis_config) =
         config.feature.db_branches.iter().find_map(|branch| {
@@ -1360,7 +1373,11 @@ fn main() -> miette::Result<()> {
                     });
                 } else {
                     let mut progress = ProgressTracker::from_env("mirrord exec");
-                    exec(&args, watch, &mut user_data, &mut progress, None).await?
+                    exec(&args, watch, &mut user_data, &mut progress, None).await?;
+
+                    // Only a detected CI session returns, after it ran the program as a child.
+                    // Without this, `progress` would report a failure when it is dropped.
+                    progress.success(None);
                 }
             }
             Commands::Dump(args) => windows_unsupported!(args, "dump", {

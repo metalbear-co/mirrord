@@ -70,10 +70,10 @@ pub(crate) enum CiError {
 
     #[error("`MIRRORD_CI_API_KEY` is required to start a mirrord CI session, and it is not set.")]
     #[diagnostic(help(
-        "`mirrord ci start` and `mirrord ci container` start a mirrord CI session. On the \
-         Enterprise plan, the operator identifies these sessions by a CI API key, so that each CI \
-         runner doesn't register as a new user and take up a seat. Generate a key with \
-         `mirrord ci api-key`, and set it as `MIRRORD_CI_API_KEY` in your CI."
+        "`mirrord ci start`, `mirrord ci container`, and `mirrord exec` on a CI runner start a \
+         mirrord CI session. On the Enterprise plan, the operator identifies these sessions by a \
+         CI API key, so that each CI runner doesn't register as a new user and take up a seat. \
+         Generate a key with `mirrord ci api-key`, and set it as `MIRRORD_CI_API_KEY` in your CI."
     ))]
     MissingCiApiKey,
 
@@ -82,10 +82,11 @@ pub(crate) enum CiError {
          API key."
     )]
     #[diagnostic(help(
-        "`mirrord ci start` and `mirrord ci container` start a mirrord CI session. Newer operators \
-         can start such a session without a key on the Free and Team plans, so upgrade the \
-         operator if you are on one of them. The Enterprise plan always requires a key: generate \
-         one with `mirrord ci api-key`, and set it as `MIRRORD_CI_API_KEY` in your CI."
+        "`mirrord ci start`, `mirrord ci container`, and `mirrord exec` on a CI runner start a \
+         mirrord CI session. Newer operators can start such a session without a key on the Free \
+         and Team plans, so upgrade the operator if you are on one of them. The Enterprise plan \
+         always requires a key: generate one with `mirrord ci api-key`, and set it as \
+         `MIRRORD_CI_API_KEY` in your CI."
     ))]
     OperatorTooOldForKeylessCi { operator_version: String },
 

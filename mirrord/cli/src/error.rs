@@ -890,10 +890,10 @@ pub(crate) enum CliError {
 
     #[cfg(not(target_os = "windows"))]
     #[error(
-        "`mirrord ci start` runs `{0}` as a child here (in the background, or with its output in files), so mirrord can't hold it for a debugger"
+        "this mirrord CI session runs `{0}` as a child (in the background, or with its output in files), so mirrord can't hold it for a debugger"
     )]
     #[diagnostic(help(
-        "On Linux and macOS the hold is bound to the process `mirrord exec` turns into, and this run starts a separate one. Unset `ci.output_dir` in the mirrord config (or `MIRRORD_CI_API_KEY`) to debug it.{GENERAL_HELP}"
+        "On Linux and macOS the hold is bound to the process `mirrord exec` turns into, and this run starts a separate one. Unset `ci.output_dir` in the mirrord config to debug it.{GENERAL_HELP}"
     ))]
     DebugHoldSpawnedByCi(String),
 
