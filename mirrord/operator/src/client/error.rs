@@ -255,13 +255,12 @@ pub enum OperatorApiError {
     },
 
     #[error(
-        "the upload of `migrations.path` {path} is {size} bytes compressed, over the limit of \
-         {limit}; leave out what the migrations don't import with `migrations.ignore` (largest, \
+        "the upload of `migrations.path` {path} exceeds the limit of {limit} bytes compressed; \
+         leave out what the migrations don't import with `migrations.ignore` (largest, \
          uncompressed: {largest})"
     )]
     MigrationsUploadTooLarge {
         path: String,
-        size: usize,
         limit: usize,
         /// The largest files and directories of the upload with their sizes.
         largest: String,

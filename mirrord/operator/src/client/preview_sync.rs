@@ -555,13 +555,15 @@ impl TreeListing {
             paths,
             self.rules.snapshot(),
             Vec::new(),
-            Compression::fast(),
+            GzEncoder::new(ArchiveBuffer::default(), Compression::fast()),
         )
     }
 
     /// Packs the whole listed tree under `local` into an upload that a container unpacks once.
-    /// The same tree and rules always give the same bytes. It must fit in
-    /// [`TreeUpload::MAX_BYTES`], so it takes the best compression.
+    /// The same tree and rules always give the same bytes.
+    ///
+    /// Fails with [`io::ErrorKind::FileTooLarge`] as soon as the archive exceeds
+    /// [`TreeUpload::MAX_BYTES`], so a directory of many gigabytes isn't compressed whole first.
     pub fn pack_upload(&self, local: &Path) -> io::Result<TreeUpload> {
         let PackedEntry { plan, archive, .. } = pack_paths(
             0,
@@ -569,7 +571,13 @@ impl TreeListing {
             &self.paths,
             self.rules.snapshot(),
             Vec::new(),
-            Compression::best(),
+            GzEncoder::new(
+                ArchiveBuffer {
+                    limit: Some(TreeUpload::MAX_BYTES),
+                    ..Default::default()
+                },
+                Compression::best(),
+            ),
         )?;
 
         Ok(TreeUpload { plan, archive })
@@ -704,13 +712,36 @@ pub fn pack_changes(
         &paths,
         rules.snapshot(),
         deleted,
-        Compression::fast(),
+        GzEncoder::new(ArchiveBuffer::default(), Compression::fast()),
     )
     .map(Some)
 }
 
-/// Packs `paths`, listed under `local`, into the gzip-compressed tar stream of entry `index`,
-/// with the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as
+/// Holds an archive while it is packed.
+#[derive(Default)]
+struct ArchiveBuffer {
+    bytes: Vec<u8>,
+    /// The most bytes that the archive may take. A write over it fails.
+    limit: Option<usize>,
+}
+
+impl io::Write for ArchiveBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let size = self.bytes.len() + buf.len();
+        if self.limit.is_some_and(|limit| size > limit) {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Packs `paths`, listed under `local`, into `encoder` as the tar stream of entry `index`, with the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as
 /// symlinks.
 ///
 /// Reads each file whole before it writes its header, so the declared size is the size of what
@@ -721,9 +752,9 @@ fn pack_paths<'a>(
     paths: impl IntoIterator<Item = &'a ListedPath>,
     snapshot: &IgnoreSnapshot,
     deleted: Vec<Vec<u8>>,
-    compression: Compression,
+    encoder: GzEncoder<ArchiveBuffer>,
 ) -> io::Result<PackedEntry> {
-    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), compression));
+    let mut builder = tar::Builder::new(encoder);
     let mut files = 0;
     let mut directories = 0;
     let mut bytes = 0;
@@ -761,7 +792,7 @@ fn pack_paths<'a>(
             bytes,
             rules: snapshot.clone(),
         },
-        archive: builder.into_inner()?.finish()?,
+        archive: builder.into_inner()?.finish()?.bytes,
         deleted,
     })
 }

@@ -287,7 +287,7 @@ The operator keeps the upload in the cluster, on the branch and in a ConfigMap. 
 
 **Size limit.** The upload can be at most 1 MiB compressed. Above that, the session fails before it creates the branch, and the error names the largest paths. Leave out what the migrations don't import with `ignore`.
 
-**Reusing a branch.** When a session reuses the branch and an uploaded file changed, the migrations run again. With identical files, they don't.
+**Reusing a branch.** When a session reuses the branch and an uploaded file or an ignore rule changed, the migrations run again. When both are the same, they don't.
 
 ### The Job runs with your app's environment
 

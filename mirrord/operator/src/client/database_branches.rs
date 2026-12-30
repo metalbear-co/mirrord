@@ -41,25 +41,27 @@ use crate::{
         keep_alive_while,
         preview_sync::{RuleSources, TreeListing},
     },
-    crd::db_branching::{
-        branch_database::{
-            BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
-            DialectConfig, DynamodbOptions, GenericCopySpec, GenericExecProbeSpec,
-            GenericHttpGetProbeSpec, GenericOptions, GenericReadinessSpec, MariadbOptions,
-            MigrationsSpec, MongodbOptions, MssqlOptions, MysqlOptions, PgAdditionalDatabase,
-            PostgresOptions, RedisOptions, S3Options, SpannerOptions, SqlBranchCopyConfig,
-            TurbopufferOptions,
+    crd::{
+        db_branching::{
+            branch_database::{
+                BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
+                DialectConfig, DynamodbOptions, GenericCopySpec, GenericExecProbeSpec,
+                GenericHttpGetProbeSpec, GenericOptions, GenericReadinessSpec, MariadbOptions,
+                MigrationsSpec, MongodbOptions, MssqlOptions, MysqlOptions, PgAdditionalDatabase,
+                PostgresOptions, RedisOptions, S3Options, SpannerOptions, SqlBranchCopyConfig,
+                TurbopufferOptions,
+            },
+            core::{
+                BranchDatabasePhase, BranchDatabaseStatus, ConnectionParamsSpec,
+                ConnectionSource as CrdConnectionSource, IamAuthConfig as CrdIamAuthConfig,
+                MigrationPhase, MigrationRun,
+            },
+            mongodb::{MongodbBranchDatabase, MongodbBranchDatabaseSpec},
+            mysql::{MysqlBranchDatabase, MysqlBranchDatabaseSpec},
+            pg::{PgBranchDatabase, PgBranchDatabaseSpec},
         },
-        core::{
-            BranchDatabasePhase, BranchDatabaseStatus, ConnectionParamsSpec,
-            ConnectionSource as CrdConnectionSource, IamAuthConfig as CrdIamAuthConfig,
-            MigrationPhase, MigrationRun,
-        },
-        mongodb::{MongodbBranchDatabase, MongodbBranchDatabaseSpec},
-        mysql::{MysqlBranchDatabase, MysqlBranchDatabaseSpec},
-        pg::{PgBranchDatabase, PgBranchDatabaseSpec},
+        preview::sync_config::check_directory,
     },
-    crd::preview::sync_config::check_directory,
     sync::TreeUpload,
     types::{OPERATOR_ISOLATION_MARKER_ENV, OPERATOR_OWNERSHIP_LABEL},
 };
@@ -2156,8 +2158,8 @@ const LARGEST_PATHS: usize = 3;
 /// Packs the local directory that a `container` migration runs with, without the paths that git
 /// ignores, [`SECRET_FILES`] and the ones that `ignore` matches.
 ///
-/// Identical files always give identical bytes, so only a change to them runs the migrations of a
-/// reused branch again.
+/// Identical files and ignore rules always give identical bytes, so only a change to them runs the
+/// migrations of a reused branch again.
 fn read_migration_upload(
     path: &std::path::Path,
     ignore: &[String],
@@ -2175,19 +2177,25 @@ fn read_migration_upload(
     let tree = RuleSources::new(path)
         .and_then(|sources| TreeListing::new_watching(&sources, &ignore, &mut |_| Ok(())))
         .map_err(read_error)?;
-    let upload = tree.pack_upload(path).map_err(read_error)?;
+    let encoded = match tree.pack_upload(path) {
+        Ok(upload) if upload.plan.files == 0 => {
+            return Err(OperatorApiError::MigrationsRead {
+                path: path.display().to_string(),
+                error: "it holds no files to upload, or git's ignore rules and \
+                        `migrations.ignore` leave all of them out"
+                    .to_owned(),
+            });
+        }
+        // The ignore rules travel next to the archive, so an archive within the limit can still
+        // make an upload over it.
+        Ok(upload) => {
+            Some(upload.encode()).filter(|encoded| encoded.len() <= TreeUpload::MAX_BYTES)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => None,
+        Err(error) => return Err(read_error(error)),
+    };
 
-    if upload.plan.files == 0 {
-        return Err(OperatorApiError::MigrationsRead {
-            path: path.display().to_string(),
-            error: "it holds no files to upload, or git's ignore rules and `migrations.ignore` \
-                    leave all of them out"
-                .to_owned(),
-        });
-    }
-
-    let encoded = upload.encode();
-    if encoded.len() > TreeUpload::MAX_BYTES {
+    let Some(encoded) = encoded else {
         let largest = tree
             .sizes(path)
             .map_err(read_error)?
@@ -2198,11 +2206,10 @@ fn read_migration_upload(
             .join(", ");
         return Err(OperatorApiError::MigrationsUploadTooLarge {
             path: path.display().to_string(),
-            size: encoded.len(),
             limit: TreeUpload::MAX_BYTES,
             largest,
         });
-    }
+    };
 
     Ok(ByteString(encoded))
 }
