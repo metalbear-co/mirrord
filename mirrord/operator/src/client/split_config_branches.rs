@@ -22,7 +22,10 @@ use mirrord_config::{
 };
 
 use crate::{
-    client::{database_branches::read_migrations, error::OperatorApiError},
+    client::{
+        database_branches::{MIGRATIONS_REMOTE, read_migrations},
+        error::OperatorApiError,
+    },
     crd::{
         TARGET_NAMESPACE_ANNOTATION,
         db_branching::{
@@ -31,6 +34,7 @@ use crate::{
             },
             split_config::ResolveSplitConfigDbBranchesResponse,
         },
+        preview::sync_config::check_directory,
     },
 };
 
@@ -217,7 +221,17 @@ pub fn check_migrations_path(
         MigrationPaths::CurrentDirectory => {}
         MigrationPaths::RelativeTo(directory) => *path = directory.join(&*path),
         MigrationPaths::AbsoluteOnly if path.is_absolute() => {}
-        MigrationPaths::AbsoluteOnly => return Ok(()),
+        MigrationPaths::AbsoluteOnly => {
+            // Nothing that runs before the session changes whether `remote` is valid.
+            if let Some(SqlBranchMigrationsConfig::Container {
+                remote: Some(remote),
+                ..
+            }) = &migrations
+            {
+                check_directory(MIGRATIONS_REMOTE, remote)?;
+            }
+            return Ok(());
+        }
     };
     read_migrations(migrations.as_ref()).map(drop)
 }

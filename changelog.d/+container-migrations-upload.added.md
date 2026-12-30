@@ -1,1 +1,1 @@
-Added uploading a local folder into the image of a `container` database branch migration.
+Added uploading a local folder to `container` database branch migrations.

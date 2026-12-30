@@ -227,8 +227,8 @@ pub enum SqlBranchMigrationsConfig {
         /// Local directory to upload into the container before `command` runs, for running the
         /// migrations of the working tree in an image that was built earlier. Requires `remote`.
         ///
-        /// The upload leaves out `.git`, `.jj`, the paths that git ignores, `.env` and `.env.*`
-        /// files, and the paths of `ignore`. It can be at most 1 MiB compressed.
+        /// The upload leaves out `.git`, `.jj`, `.env` and `.env.*` files, and the paths that git's
+        /// ignore rules or `ignore` match. It can be at most 1 MiB compressed.
         ///
         /// A relative path is resolved against the directory the session runs in. For a `mirrord
         /// up` service that is its `run.directory` when set. `mirrord preview up` and `mirrord
@@ -239,12 +239,13 @@ pub enum SqlBranchMigrationsConfig {
         path: Option<PathBuf>,
         /// Absolute path in the container that holds the uploaded directory, e.g. `/app`. It
         /// becomes a mirror of `path`: what the image has there is gone, except at the paths that
-        /// the upload leaves out, such as an ignored `.venv`. Requires `path`.
+        /// the ignore rules match, such as an ignored `.venv`. It can't be `/`. Requires `path`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote: Option<String>,
         /// More paths that the upload leaves out, written as the lines of a `.gitignore` in
         /// `path`, e.g. `tests/`. They take precedence over the other rules, so a `!` line uploads
-        /// a file that they leave out, e.g. `!.env`. Requires `path`.
+        /// a file that they leave out, e.g. `!.env.example`, unless its directory is ignored.
+        /// Requires `path`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ignore: Vec<String>,
         /// Entrypoint command override for the migration container.
@@ -2181,14 +2182,14 @@ impl ConnectionParamsVars {
 /// }
 /// ```
 ///
-/// - `path`: local directory to upload, resolved relative to the working directory. The upload
-///   leaves out `.git`, `.jj`, the paths that git ignores, and `.env` and `.env.*` files, and can
+/// - `path`: local directory to upload, resolved as for the other flavors. The upload leaves out
+///   `.git`, `.jj`, `.env` and `.env.*` files, and the paths that git's ignore rules match, and can
 ///   be at most 1 MiB compressed.
 /// - `remote`: absolute path in the container that holds the uploaded directory. It becomes a
-///   mirror of `path`: what the image has there is gone, except at the paths that the upload leaves
-///   out, such as an ignored `.venv`.
+///   mirror of `path`: what the image has there is gone, except at the paths that the ignore rules
+///   match, such as an ignored `.venv`.
 /// - `ignore`: more paths to leave out, as the lines of a `.gitignore` in `path`. A `!` line
-///   uploads a file that the other rules leave out.
+///   uploads a file that the other rules leave out, unless its directory is ignored.
 ///
 /// Requires [`name`](#feature-db_branches-sql-name) to be set.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize, EnumDiscriminants)]

@@ -312,7 +312,7 @@ impl TreeUpload {
     }
 
     /// Decodes an upload that [`TreeUpload::encode`] produced. Like [`SyncFrame::decode`], it
-    /// refuses lengths that no upload can have, before it allocates them.
+    /// refuses a length over its limit before it allocates it.
     pub fn decode(bytes: &[u8]) -> Result<Self, bincode::error::DecodeError> {
         // The decoder counts what the rules take in memory: an empty line is one encoded byte and
         // a `String` of 24.
@@ -362,7 +362,7 @@ pub enum RejectReason {
     #[strum(
         to_string = "`{0}` would replace a directory that the sync's rules ignore, or that holds \
                      ignored paths, which a sync never deletes; ignore `{0}`, or remove that \
-                     directory in the preview pod"
+                     directory from the container"
     )]
     Conflict(String),
 

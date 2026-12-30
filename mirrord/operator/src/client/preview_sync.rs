@@ -560,11 +560,20 @@ impl TreeListing {
     }
 
     /// Packs the whole listed tree under `local` into an upload that a container unpacks once.
-    /// The same tree and rules always give the same bytes.
+    /// The bytes only depend on the tree and the rules, not on when it was packed.
     ///
     /// Fails with [`io::ErrorKind::FileTooLarge`] as soon as the archive exceeds
-    /// [`TreeUpload::MAX_BYTES`], so a directory of many gigabytes isn't compressed whole first.
+    /// [`TreeUpload::MAX_BYTES`], and before it reads anything when the files are too large to
+    /// ever fit, so a huge file is never read into memory.
     pub fn pack_upload(&self, local: &Path) -> io::Result<TreeUpload> {
+        /// The most that the deflate format can shrink its input by.
+        const MAX_COMPRESSION_RATIO: u64 = 1032;
+
+        let size = self.sizes(local)?.iter().map(|(_, size)| size).sum::<u64>();
+        if size / MAX_COMPRESSION_RATIO > TreeUpload::MAX_BYTES as u64 {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+
         let PackedEntry { plan, archive, .. } = pack_paths(
             0,
             local,
@@ -741,8 +750,8 @@ impl io::Write for ArchiveBuffer {
     }
 }
 
-/// Packs `paths`, listed under `local`, into `encoder` as the tar stream of entry `index`, with the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as
-/// symlinks.
+/// Packs `paths`, listed under `local`, into `encoder` as the tar stream of entry `index`, with
+/// the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as symlinks.
 ///
 /// Reads each file whole before it writes its header, so the declared size is the size of what
 /// the stream holds even when the file changes meanwhile.

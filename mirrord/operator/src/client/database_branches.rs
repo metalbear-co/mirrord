@@ -2096,7 +2096,7 @@ pub(crate) fn read_migrations(
             // The config check refuses a `path` without `remote`, and the empty path that stands
             // for one here is refused below.
             let remote = remote.clone().unwrap_or_default();
-            check_directory("feature.db_branches[].migrations.remote", &remote)?;
+            check_directory(MIGRATIONS_REMOTE, &remote)?;
 
             Ok(Some(MigrationsSpec::ContainerUpload {
                 image: image.clone(),
@@ -2148,18 +2148,21 @@ fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, Operator
 }
 
 /// What a `container` migration never uploads unless a `!` line of `migrations.ignore` asks for it.
-/// These files usually hold credentials, and git's rules don't leave them out when the directory
-/// isn't in a repository. Users who can read the ConfigMaps of the namespace can read the upload.
+/// These files usually hold credentials, and a project can lack a `.gitignore` that names them. The
+/// upload ends up in a ConfigMap, which more users can read than a Secret.
 const SECRET_FILES: [&str; 2] = [".env", ".env.*"];
+
+/// The option that names where an uploaded migration directory lands, for error messages.
+pub(crate) const MIGRATIONS_REMOTE: &str = "feature.db_branches[].migrations.remote";
 
 /// How many paths the error about an upload over the limit names.
 const LARGEST_PATHS: usize = 3;
 
-/// Packs the local directory that a `container` migration runs with, without the paths that git
-/// ignores, [`SECRET_FILES`] and the ones that `ignore` matches.
+/// Packs the local directory that a `container` migration runs with, by the rules of a preview's
+/// code sync with [`SECRET_FILES`] added before the lines of `ignore`.
 ///
-/// Identical files and ignore rules always give identical bytes, so only a change to them runs the
-/// migrations of a reused branch again.
+/// The bytes only depend on the files, their modes and the ignore rules, so an unchanged directory
+/// doesn't run the migrations of a reused branch again.
 fn read_migration_upload(
     path: &std::path::Path,
     ignore: &[String],

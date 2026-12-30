@@ -656,7 +656,7 @@ The entries go under `dbBranches` on the workload's `MirrordSplitConfig` (the sa
 An entry differs from an inline `db_branches` entry in three ways, because it lives on the cluster rather than on a developer's machine:
 
 * `location` is not accepted: a split config only branches databases that run in the cluster, never a local Redis.
-* `migrations` need `name` (the source database they run against) and cannot use `path`, a local directory the operator cannot read; bake the files into an image and use `image` with `locations` (flyway) or `searchPath` (liquibase), or the container flavor.
+* `migrations` need `name` (the source database they run against) and cannot use `path`, a local directory the operator cannot read; bake the files into an image and use `image` with `locations` (flyway) or `searchPath` (liquibase), or the container flavor without `path`.
 * `generic` entries have no `copy.mode` or `copy.allowedModes`; a generic branch either runs a copy Job or starts empty.
 
 ```yaml
