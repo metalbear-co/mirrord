@@ -2032,10 +2032,11 @@ impl ConnectionParamsVars {
 /// { "params": { "password": { "aws_secrets_manager": "db-creds", "value_selector": ".password" } } }
 /// ```
 ///
-/// #### feature.db_branches[].migrations (type: clickhouse, cockroachdb, mariadb, mssql, mysql, pg) {#feature-db_branches-sql-migrations}
+/// #### feature.db_branches[].migrations (SQL types) {#feature-db_branches-sql-migrations}
 ///
-/// Schema migrations to run on the branch after it is created. The `flavor` field selects how
-/// they run. ClickHouse branches take only `container`.
+/// Schema migrations to run on the branch after it is created, for `type` `clickhouse`,
+/// `cockroachdb`, `mariadb`, `mssql`, `mysql` and `pg`. The `flavor` field selects how they run.
+/// ClickHouse branches take only `container`.
 ///
 /// [Flyway](https://documentation.red-gate.com/flyway) with a local migrations directory:
 ///

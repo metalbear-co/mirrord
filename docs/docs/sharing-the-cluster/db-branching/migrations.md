@@ -349,7 +349,7 @@ For example, for an app that connects over the native protocol with `DATABASE_UR
 }
 ```
 
-`connection` must name a variable with the native address of the source, since the operator connects to the source over it.
+`connection` must name a variable with the native address of the source. The operator connects to the source over it, also for `copy.mode: empty`.
 
 {% hint style="warning" %}
 The Job inherits a variable that `connection` doesn't name unchanged. If your migration tool reads the source's HTTP address from one, set that variable in `migrations.env`, or the migrations run against the source database.
