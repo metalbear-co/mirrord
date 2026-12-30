@@ -560,6 +560,7 @@ fn fetch_env_vars() -> HashMap<String, String> {
             })
             .expect("failed to make request to proxy")
             .expect("failed to fetch remote env")
+            .0
         }
     } else {
         Default::default()

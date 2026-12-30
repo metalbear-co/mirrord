@@ -5109,7 +5109,7 @@ dependencies = [
 
 [[package]]
 name = "mirrord-protocol"
-version = "1.32.0"
+version = "1.32.1"
 dependencies = [
  "actix-codec",
  "bincode",

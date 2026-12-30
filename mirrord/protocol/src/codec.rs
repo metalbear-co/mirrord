@@ -68,10 +68,20 @@ impl LogMessage {
     }
 }
 
-#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
+#[derive(Encode, Decode, PartialEq, Eq, Clone)]
 pub struct GetEnvVarsRequest {
     pub env_vars_filter: HashSet<String>,
     pub env_vars_select: HashSet<String>,
+}
+
+/// Hides the names of the user's environment variables, because whole messages that contain this
+/// request end up in logs and error messages.
+impl core::fmt::Debug for GetEnvVarsRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("GetEnvVarsRequest")
+            .field(&"<REDACTED>")
+            .finish()
+    }
 }
 
 #[derive(Encode, BorrowDecode, Debug, PartialEq, Eq, Clone, strum_macros::IntoStaticStr)]

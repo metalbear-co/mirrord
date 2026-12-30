@@ -1,11 +1,9 @@
 //! The most basic proxying logic. Handles cases when the only job to do in the internal proxy is to
 //! pass requests and responses between the layer and the agent.
 
-use std::collections::HashMap;
-
 use mirrord_intproxy_protocol::{LayerId, MessageId, ProxyToLayerMessage};
 use mirrord_protocol::{
-    ClientMessage, DaemonMessage, DnsLookupError, GetEnvVarsRequest, RemoteResult,
+    ClientMessage, DaemonMessage, DnsLookupError, GetEnvVarsRequest, RemoteEnvVars, RemoteResult,
     ResolveErrorKindInternal, ResponseError,
     dns::{ADDRINFO_V2_VERSION, AddressFamily, GetAddrInfoRequestV2, GetAddrInfoResponse},
 };
@@ -26,7 +24,7 @@ pub enum SimpleProxyMessage {
     AddrInfoReq(MessageId, LayerId, GetAddrInfoRequestV2),
     AddrInfoRes(GetAddrInfoResponse),
     GetEnvReq(MessageId, LayerId, GetEnvVarsRequest),
-    GetEnvRes(RemoteResult<HashMap<String, String>>),
+    GetEnvRes(RemoteResult<RemoteEnvVars>),
     /// Protocol version was negotiated with the agent.
     ProtocolVersion(Version),
     ConnectionRefresh(ConnectionRefresh),
@@ -217,8 +215,7 @@ impl BackgroundTask for SimpleProxy {
                     let (message_id, layer_id) =
                         self.get_env_reqs.pop_front().ok_or_else(|| {
                             UnexpectedAgentMessage(
-                                DaemonMessage::GetEnvVarsResponse(res.clone().map(Into::into))
-                                    .into(),
+                                DaemonMessage::GetEnvVarsResponse(res.clone()).into(),
                             )
                         })?;
                     message_bus

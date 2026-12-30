@@ -913,7 +913,7 @@ impl IntProxy {
             DaemonMessage::GetEnvVarsResponse(res) => {
                 self.task_txs
                     .simple
-                    .send(SimpleProxyMessage::GetEnvRes(res.map(Into::into)))
+                    .send(SimpleProxyMessage::GetEnvRes(res))
                     .await
             }
             message @ DaemonMessage::PauseTarget(_)

@@ -3,14 +3,13 @@
 //! internal proxy and the layer are shipped together in a single binary.
 
 use std::{
-    collections::HashMap,
     fmt,
     net::{IpAddr, SocketAddr},
 };
 
 use bincode::{BorrowDecode, Decode, Encode};
 use mirrord_protocol::{
-    FileRequest, FileResponse, GetEnvVarsRequest, Port, RemoteResult,
+    FileRequest, FileResponse, GetEnvVarsRequest, Port, RemoteEnvVars, RemoteResult,
     dns::{GetAddrInfoRequestV2, GetAddrInfoResponse},
     file::*,
     outgoing::SocketAddress,
@@ -54,7 +53,7 @@ pub enum LayerToProxyMessage {
 }
 
 /// Layer process information
-#[derive(Encode, Decode, Debug, PartialEq, Eq)]
+#[derive(Encode, Decode, PartialEq, Eq)]
 pub struct ProcessInfo {
     /// Process ID.
     pub pid: i32,
@@ -66,6 +65,20 @@ pub struct ProcessInfo {
     pub cmdline: Vec<String>,
     /// Is layer loaded?
     pub loaded: bool,
+}
+
+/// Hides [`ProcessInfo::cmdline`], because arguments can carry secrets, such as `--password=...`,
+/// and the internal proxy logs this struct for every layer.
+impl fmt::Debug for ProcessInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProcessInfo")
+            .field("pid", &self.pid)
+            .field("parent_pid", &self.parent_pid)
+            .field("name", &self.name)
+            .field("cmdline", &"<REDACTED>")
+            .field("loaded", &self.loaded)
+            .finish()
+    }
 }
 
 /// Unique `layer <-> proxy` session identifier.
@@ -327,7 +340,7 @@ pub enum ProxyToLayerMessage {
     /// A response to layer's [`IncomingRequest`].
     Incoming(IncomingResponse),
     /// A response to layer's [`LayerToProxyMessage::GetEnv`].
-    GetEnv(RemoteResult<HashMap<String, String>>),
+    GetEnv(RemoteResult<RemoteEnvVars>),
     /// Internal proxy encountered a fatal error.
     ProxyFailed {
         agent_reported: bool,
@@ -634,7 +647,7 @@ impl_request!(
 
 impl_request!(
     req = GetEnvVarsRequest,
-    res = RemoteResult<HashMap<String, String>>,
+    res = RemoteResult<RemoteEnvVars>,
     req_path = LayerToProxyMessage::GetEnv,
     res_path = ProxyToLayerMessage::GetEnv,
 );
