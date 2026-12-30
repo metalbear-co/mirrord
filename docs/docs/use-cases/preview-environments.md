@@ -307,7 +307,7 @@ There are two exceptions:
 * While a `mirrord exec` session [pauses the preview](#interaction-with-mirrord-exec), share-ingress sends the request to the target's Service with the preview's `baggage` header. The `mirrord exec` session receives it if it steals requests with that header. Otherwise the target answers.
 * In a [multi-cluster](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster) setup, the Primary can't deliver link requests to a preview on another cluster. A `steal` preview's requests go to the target's Service instead, and a `mirror` preview's link shows an error page.
 
-The link opens the first port in `feature.network.incoming.ports` that the target's Service exposes, or the port behind the Service's port `80` when the list is unset. The Service must have the same name as the target. Without one, the link works only if the preview uses a single port.
+The link opens the first port in `feature.network.incoming.ports` that the target's Service exposes, or, when the list is unset, the port behind the Service's port `80`, or else behind the Service's first port that leads to a port the preview uses. The Service must have the same name as the target. Without one, the link works only if the preview uses a single port.
 
 If a link returns a `502`, share-ingress may have failed to connect to the operator or the Service within five seconds. Set the share-ingress chart's `server.logLevel` to `share_ingress=debug,mirrord=info,warn` to log where it sends each request.
 
