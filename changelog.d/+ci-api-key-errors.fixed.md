@@ -1,0 +1,1 @@
+An invalid `MIRRORD_CI_API_KEY` no longer fails with only `invalid api key format`. The errors for an invalid and for a missing key name the variable, explain why mirrord needs the key, and say how to generate one.

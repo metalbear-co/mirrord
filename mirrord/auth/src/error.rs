@@ -47,4 +47,8 @@ pub enum ApiKeyError {
 
     #[error("invalid api key format")]
     InvalidFormat,
+
+    /// Stands in for [`std::env::VarError::NotUnicode`], which prints the whole key.
+    #[error("the value is not valid Unicode")]
+    NotUnicode,
 }

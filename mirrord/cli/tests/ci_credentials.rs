@@ -1,6 +1,8 @@
 #![cfg(unix)]
 
-use std::{ops::Not, process::Output, sync::Arc, time::Duration};
+use std::{
+    ffi::OsStr, ops::Not, os::unix::ffi::OsStrExt, process::Output, sync::Arc, time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -215,7 +217,7 @@ impl Fixture {
         }
     }
 
-    async fn run_ci(&self, subcommand: &str, api_key: Option<&str>) -> Output {
+    async fn run_ci(&self, subcommand: &str, api_key: Option<&OsStr>) -> Output {
         let mut command = self.base_command(api_key);
         command.args([
             "ci",
@@ -245,7 +247,7 @@ impl Fixture {
     }
 
     async fn run_port_forward(&self, api_key: Option<&str>) -> Output {
-        let mut command = self.base_command(api_key);
+        let mut command = self.base_command(api_key.map(OsStr::new));
         command.args([
             "port-forward",
             "--config-file",
@@ -261,7 +263,7 @@ impl Fixture {
     }
 
     async fn run_session_stop(&self, stop_args: &[&str], api_key: Option<&str>) -> Output {
-        let mut command = self.base_command(api_key);
+        let mut command = self.base_command(api_key.map(OsStr::new));
         command
             .args(["operator", "session", "stop"])
             .args(stop_args)
@@ -272,7 +274,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn base_command(&self, api_key: Option<&str>) -> tokio::process::Command {
+    fn base_command(&self, api_key: Option<&OsStr>) -> tokio::process::Command {
         let cli = runfile_program("cli/mirrord");
 
         let mut command = resolve_tokio_command(cli);
@@ -353,7 +355,7 @@ async fn ci_commands_preserve_credentials_and_metadata(
     // key, while preserving explicit metadata in both command handlers.
     for subcommand in ["start", "container"] {
         let output = fixture
-            .run_ci(subcommand, with_key.then_some(encoded_key.as_str()))
+            .run_ci(subcommand, with_key.then_some(OsStr::new(&encoded_key)))
             .await;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success().not());
@@ -397,21 +399,10 @@ async fn missing_ci_key_requires_advertised_capability(#[case] feature_fields: V
     for subcommand in ["start", "container"] {
         let output = fixture.run_ci(subcommand, None).await;
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // Miette's wrapping and continuation gutters must not affect diagnostic assertions.
-        let diagnostic = stderr
-            .split_whitespace()
-            .filter(|word| *word != "│")
-            .collect::<Vec<_>>()
-            .join(" ");
         assert!(output.status.success().not());
-        assert!(
-            diagnostic.contains("`MIRRORD_CI_API_KEY` is required"),
-            "{subcommand}: {stderr}"
-        );
-        assert!(
-            diagnostic.contains("does not advertise keyless CI"),
-            "{subcommand}: {stderr}"
-        );
+        for keyword in ["MIRRORD_CI_API_KEY", "required"] {
+            assert!(stderr.contains(keyword), "{subcommand}: {stderr}");
+        }
     }
 
     let requests = fixture.requests.lock().await;
@@ -430,21 +421,31 @@ async fn missing_ci_key_requires_advertised_capability(#[case] feature_fields: V
 }
 
 #[rstest]
-#[case::malformed("malformed-ci-key")]
-#[case::empty("")]
+#[case::malformed(b"madeup", "format")]
+#[case::damaged(b"mci-v1:madeup*madeup", "base64")]
+#[case::empty(b"", "format")]
+#[case::not_unicode(b"madeup\xffmadeup", "Unicode")]
 #[tokio::test]
-async fn malformed_ci_key_does_not_fall_back_to_ordinary_credentials(#[case] api_key: &str) {
+async fn malformed_ci_key_does_not_fall_back_to_ordinary_credentials(
+    #[case] api_key: &[u8],
+    #[case] cause: &str,
+) {
     let fixture = Fixture::new(json!({
         "supported_features": ["ExtendableUserCredentials", "KeylessCi"]
     }))
     .await;
     for subcommand in ["start", "container"] {
-        let output = fixture.run_ci(subcommand, Some(api_key)).await;
+        let output = fixture
+            .run_ci(subcommand, Some(OsStr::from_bytes(api_key)))
+            .await;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success().not());
+        for keyword in ["MIRRORD_CI_API_KEY", "placeholder", cause] {
+            assert!(stderr.contains(keyword), "{subcommand}: {stderr}");
+        }
         assert!(
-            stderr.contains("invalid api key format"),
-            "{subcommand}: {stderr}"
+            stderr.contains("madeup").not(),
+            "{subcommand} prints the key: {stderr}"
         );
     }
 

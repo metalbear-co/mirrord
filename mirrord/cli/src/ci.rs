@@ -19,7 +19,7 @@ use ci_info::types::CiInfo;
 use drain::Watch;
 use fs4::tokio::AsyncFileExt;
 use mirrord_analytics::NullReporter;
-use mirrord_auth::credentials::CiApiKey;
+use mirrord_auth::{credentials::CiApiKey, error::ApiKeyError};
 #[cfg(not(target_os = "windows"))]
 use mirrord_command::resolve_tokio_command;
 use mirrord_config::{
@@ -71,9 +71,13 @@ type CiResult<T> = Result<T, crate::ci::error::CiError>;
 /// Try to load and decode the [`MIRRORD_CI_API_KEY`] env var.
 pub(crate) fn ci_api_key_available() -> CiResult<Option<CiApiKey>> {
     match std::env::var(MIRRORD_CI_API_KEY) {
-        Ok(api_key) => Ok(Some(CiApiKey::decode(&api_key)?)),
+        Ok(api_key) => CiApiKey::decode(&api_key)
+            .map(Some)
+            .map_err(CiError::InvalidCiApiKey),
         Err(env::VarError::NotPresent) => Ok(None),
-        Err(fail @ env::VarError::NotUnicode(..)) => Err(CiError::EnvVar(MIRRORD_CI_API_KEY, fail)),
+        Err(env::VarError::NotUnicode(..)) => {
+            Err(CiError::InvalidCiApiKey(ApiKeyError::NotUnicode))
+        }
     }
 }
 
