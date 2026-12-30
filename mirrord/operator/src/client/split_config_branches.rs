@@ -22,7 +22,10 @@ use mirrord_config::{
 };
 
 use crate::{
-    client::{database_branches::read_migration_archive, error::OperatorApiError},
+    client::{
+        database_branches::{MIGRATIONS_REMOTE, read_migrations},
+        error::OperatorApiError,
+    },
     crd::{
         TARGET_NAMESPACE_ANNOTATION,
         db_branching::{
@@ -31,6 +34,7 @@ use crate::{
             },
             split_config::ResolveSplitConfigDbBranchesResponse,
         },
+        preview::sync_config::check_directory,
     },
 };
 
@@ -144,19 +148,26 @@ fn replace_migrations(
 }
 
 /// The id of the only entry of `response` whose database supports migrations, the one
-/// `migrations` without an entry id apply to. `by_ids` is whether the session asked for a list of
-/// ids, so `response` holds only those.
+/// `migrations` without an entry id apply to. A ClickHouse entry counts only when there is no
+/// other, so that adding one to a workload leaves the migrations of its SQL database where they
+/// are. `by_ids` is whether the session asked for a list of ids, so `response` holds only those.
 fn only_sql_entry<'a>(
     response: &'a ResolveSplitConfigDbBranchesResponse,
     configs: &[DatabaseBranchConfig],
     by_ids: bool,
 ) -> Result<&'a str, OperatorApiError> {
-    let sql = response
+    let (clickhouse, other) = response
         .entries
         .iter()
         .zip(configs)
         .filter(|(_, config)| config.supports_migrations())
-        .map(|(entry, _)| entry.id.as_str())
+        .map(|(entry, config)| (entry.id.as_str(), config))
+        .partition::<Vec<_>, _>(|(_, config)| {
+            matches!(config, DatabaseBranchConfig::Clickhouse(_))
+        });
+    let sql = if other.is_empty() { clickhouse } else { other }
+        .into_iter()
+        .map(|(id, _)| id)
         .collect::<Vec<_>>();
     let holder = if by_ids {
         "the requested entries hold".to_owned()
@@ -206,19 +217,30 @@ pub fn check_migrations_path(
     config: &DatabaseBranchConfig,
     paths: MigrationPaths<'_>,
 ) -> Result<(), OperatorApiError> {
-    let Some(path) = config
-        .migrations()
-        .and_then(SqlBranchMigrationsConfig::path)
+    let mut migrations = config.migrations().cloned();
+    let Some(path) = migrations
+        .as_mut()
+        .and_then(SqlBranchMigrationsConfig::path_mut)
     else {
         return Ok(());
     };
     match paths {
-        MigrationPaths::CurrentDirectory => read_migration_archive(path)?,
-        MigrationPaths::RelativeTo(directory) => read_migration_archive(&directory.join(path))?,
-        MigrationPaths::AbsoluteOnly if path.is_absolute() => read_migration_archive(path)?,
-        MigrationPaths::AbsoluteOnly => return Ok(()),
+        MigrationPaths::CurrentDirectory => {}
+        MigrationPaths::RelativeTo(directory) => *path = directory.join(&*path),
+        MigrationPaths::AbsoluteOnly if path.is_absolute() => {}
+        MigrationPaths::AbsoluteOnly => {
+            // Nothing that runs before the session changes whether `remote` is valid.
+            if let Some(SqlBranchMigrationsConfig::Container {
+                remote: Some(remote),
+                ..
+            }) = &migrations
+            {
+                check_directory(MIGRATIONS_REMOTE, remote)?;
+            }
+            return Ok(());
+        }
     };
-    Ok(())
+    read_migrations(migrations.as_ref()).map(drop)
 }
 
 /// Checks the requested migrations now on `config`, the entry `id`, as an inline entry's are

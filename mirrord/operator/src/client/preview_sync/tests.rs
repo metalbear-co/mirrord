@@ -10,7 +10,7 @@ use std::{
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
-use flate2::read::GzDecoder;
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use futures::{SinkExt, StreamExt};
 use tokio::io::DuplexStream;
 use tokio_tungstenite::{
@@ -19,8 +19,8 @@ use tokio_tungstenite::{
 };
 
 use super::{
-    PackedEntry, PreviewSyncConnection, PreviewSyncError, RuleSources, SyncEvent, TreeListing,
-    pack_changes, pack_paths,
+    ArchiveBuffer, PackedEntry, PreviewSyncConnection, PreviewSyncError, RuleSources, SyncEvent,
+    TreeListing, pack_changes, pack_paths,
 };
 use crate::sync::{
     EntryCounts, EntryPlan, MAX_DATA_CHUNK_BYTES, ManifestKind, ManifestPath, PushMode,
@@ -58,6 +58,7 @@ fn pack_listing(listing: &TreeListing, index: u32, local: &Path) -> io::Result<P
         &listing.paths,
         listing.rules.snapshot(),
         Vec::new(),
+        GzEncoder::new(ArchiveBuffer::default(), Compression::fast()),
     )
 }
 

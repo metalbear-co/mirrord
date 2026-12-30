@@ -1,7 +1,7 @@
 use super::{
     AppReport, AppState, EntryCounts, EntryPlan, ManifestKind, ManifestPath, PrepareReport,
-    PrepareState, PushMode, RejectReason, SidecarState, SupervisorReport, SyncFrame, UnpairReason,
-    chunked,
+    PrepareState, PushMode, RejectReason, SidecarState, SupervisorReport, SyncFrame, TreeUpload,
+    UnpairReason, chunked,
     rules::{IgnoreSnapshot, IgnoreSource},
     wanted_path_frame_cost,
 };
@@ -225,6 +225,34 @@ fn frames_keep_their_encoding() {
         assert_eq!(frame.encode(), bytes, "{frame:?}");
         assert_eq!(SyncFrame::decode(bytes).unwrap(), frame);
     }
+}
+
+/// A [`TreeUpload`] is stored in the cluster by one release and unpacked by another, so it must
+/// keep its bytes as the frames do.
+#[test]
+fn uploads_keep_their_encoding() {
+    let upload = TreeUpload {
+        plan: EntryPlan {
+            index: 0,
+            files: 3,
+            directories: 4,
+            bytes: 300,
+            rules: IgnoreSnapshot {
+                prefix: b"a".to_vec(),
+                sources: vec![IgnoreSource {
+                    root: Vec::new(),
+                    lines: vec!["x".to_owned()],
+                }],
+            },
+        },
+        archive: vec![0xAB, 0xCD],
+    };
+    let bytes = [
+        0, 3, 4, 251, 44, 1, 1, b'a', 1, 0, 1, 1, b'x', 2, 0xAB, 0xCD,
+    ];
+
+    assert_eq!(upload.encode(), bytes);
+    assert_eq!(TreeUpload::decode(&bytes).unwrap(), upload);
 }
 
 /// Every peer decodes frames that the other side sends, so a frame that claims a huge chunk must

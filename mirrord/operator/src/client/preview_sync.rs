@@ -6,7 +6,7 @@ use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, FileType, Permissions},
-    io,
+    io::{self, Read},
     ops::Not,
     path::{Path, PathBuf},
     time::Duration,
@@ -25,8 +25,8 @@ use tokio_tungstenite::{
 
 use crate::sync::{
     EntryPlan, MAX_DATA_CHUNK_BYTES, MAX_MANIFEST_CHUNK_BYTES, MAX_RULES_BYTES, ManifestKind,
-    ManifestPath, PushMode, RejectReason, SidecarState, SupervisorReport, SyncFrame, UnpairReason,
-    chunked,
+    ManifestPath, PushMode, RejectReason, SidecarState, SupervisorReport, SyncFrame, TreeUpload,
+    UnpairReason, chunked,
     rules::{IgnoreRules, IgnoreSnapshot, IgnoreSource, join_relative},
     wanted_path_frame_cost,
 };
@@ -549,7 +549,68 @@ impl TreeListing {
             .iter()
             .filter(|listed| wanted.contains(&join_relative(b"", &listed.path)));
 
-        pack_paths(index, local, paths, self.rules.snapshot(), Vec::new())
+        pack_paths(
+            index,
+            local,
+            paths,
+            self.rules.snapshot(),
+            Vec::new(),
+            GzEncoder::new(ArchiveBuffer::default(), Compression::fast()),
+        )
+    }
+
+    /// Packs the whole listed tree under `local` into an upload that a container unpacks once.
+    /// The bytes only depend on the tree and the rules, not on when it was packed.
+    ///
+    /// Fails with [`io::ErrorKind::FileTooLarge`] as soon as the archive exceeds
+    /// [`TreeUpload::MAX_BYTES`], and before it reads anything when the files are too large to
+    /// ever fit.
+    pub fn pack_upload(&self, local: &Path) -> io::Result<TreeUpload> {
+        /// The most that the deflate format can shrink its input by.
+        const MAX_COMPRESSION_RATIO: u64 = 1032;
+
+        let size = self.sizes(local)?.iter().map(|(_, size)| size).sum::<u64>();
+        if size / MAX_COMPRESSION_RATIO > TreeUpload::MAX_BYTES as u64 {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+
+        let PackedEntry { plan, archive, .. } = pack_paths(
+            0,
+            local,
+            &self.paths,
+            self.rules.snapshot(),
+            Vec::new(),
+            GzEncoder::new(
+                ArchiveBuffer {
+                    limit: Some(TreeUpload::MAX_BYTES),
+                    ..Default::default()
+                },
+                Compression::best(),
+            ),
+        )?;
+
+        Ok(TreeUpload { plan, archive })
+    }
+
+    /// The size of the listed files under each file or directory directly in `local`, largest
+    /// first, for a message about a tree that is too large.
+    pub fn sizes(&self, local: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+        let mut sizes = BTreeMap::<PathBuf, u64>::new();
+        for listed in self
+            .paths
+            .iter()
+            .filter(|listed| listed.file_type.is_file())
+        {
+            let source = local.join(&listed.path);
+            let size = fs::symlink_metadata(&source).map_err(at(&source))?.len();
+            *sizes
+                .entry(listed.path.iter().take(1).collect())
+                .or_default() += size;
+        }
+
+        let mut sizes = sizes.into_iter().collect::<Vec<_>>();
+        sizes.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+        Ok(sizes)
     }
 }
 
@@ -654,23 +715,56 @@ pub fn pack_changes(
         return Ok(None);
     }
 
-    pack_paths(index, local, &paths, rules.snapshot(), deleted).map(Some)
+    pack_paths(
+        index,
+        local,
+        &paths,
+        rules.snapshot(),
+        deleted,
+        GzEncoder::new(ArchiveBuffer::default(), Compression::fast()),
+    )
+    .map(Some)
 }
 
-/// Packs `paths`, listed under `local`, into the gzip-compressed tar stream of entry `index`,
-/// with the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as
-/// symlinks.
+/// Holds an archive while it is packed.
+#[derive(Default)]
+struct ArchiveBuffer {
+    bytes: Vec<u8>,
+    /// The most bytes that the archive may take. A write over it fails.
+    limit: Option<usize>,
+}
+
+impl io::Write for ArchiveBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let size = self.bytes.len() + buf.len();
+        if self.limit.is_some_and(|limit| size > limit) {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Packs `paths`, listed under `local`, into `encoder` as the tar stream of entry `index`, with
+/// the rules of `snapshot` and the paths that the push deletes. Symlinks are packed as symlinks.
 ///
-/// Reads each file whole before it writes its header, so the declared size is the size of what
-/// the stream holds even when the file changes meanwhile.
+/// Streams each file, so a large one is never in memory whole. A file that changes meanwhile is cut
+/// or padded with zeros to the size that its header declares, as GNU tar does, so the rest of the
+/// stream stays readable.
 fn pack_paths<'a>(
     index: u32,
     local: &Path,
     paths: impl IntoIterator<Item = &'a ListedPath>,
     snapshot: &IgnoreSnapshot,
     deleted: Vec<Vec<u8>>,
+    encoder: GzEncoder<ArchiveBuffer>,
 ) -> io::Result<PackedEntry> {
-    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut builder = tar::Builder::new(encoder);
     let mut files = 0;
     let mut directories = 0;
     let mut bytes = 0;
@@ -692,11 +786,13 @@ fn pack_paths<'a>(
             let target = fs::read_link(&source).map_err(at(&source))?;
             builder.append_link(&mut header, &listed.path, target)?;
         } else {
-            let contents = fs::read(&source).map_err(at(&source))?;
+            let file = File::open(&source).map_err(at(&source))?;
+            let size = file.metadata().map_err(at(&source))?.len();
             files += 1;
-            bytes += contents.len() as u64;
-            header.set_size(contents.len() as u64);
-            builder.append_data(&mut header, &listed.path, contents.as_slice())?;
+            bytes += size;
+            header.set_size(size);
+            let contents = file.chain(io::repeat(0)).take(size);
+            builder.append_data(&mut header, &listed.path, contents)?;
         }
     }
 
@@ -708,7 +804,7 @@ fn pack_paths<'a>(
             bytes,
             rules: snapshot.clone(),
         },
-        archive: builder.into_inner()?.finish()?,
+        archive: builder.into_inner()?.finish()?.bytes,
         deleted,
     })
 }

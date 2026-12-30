@@ -249,6 +249,26 @@ pub enum MigrationsSpec {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
     },
+    /// [`MigrationsSpec::Container`] with a local directory uploaded into the container before it
+    /// runs. A flavor of its own, because an operator that predates the upload would ignore an
+    /// added field and run the code that the image holds.
+    ContainerUpload {
+        /// Full image reference for the migration container, including the tag.
+        image: String,
+        /// Absolute path in the container that holds the uploaded directory.
+        remote: String,
+        /// The uploaded directory, an encoded [`TreeUpload`](crate::sync::TreeUpload).
+        upload: ByteString,
+        /// Entrypoint command override for the migration container.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<Vec<String>>,
+        /// Entrypoint args override for the migration container.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<Vec<String>>,
+        /// Extra environment variables for the migration container.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
+    },
     /// A flavor introduced after this build. Kept so an operator reading a newer branch still
     /// deserializes it and can report the gap, rather than failing to reconcile at all.
     #[strum_discriminants(schemars(skip))]
