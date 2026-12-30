@@ -8,13 +8,14 @@
 //! [`QueueGateMessage::Start`], and the bootstrap answers with [`QueueGateAck::Applied`]. A reader
 //! skips a line it doesn't know.
 //!
-//! The bootstrap applies the lines only once it read `start`, so an exchange that breaks off
+//! The bootstrap applies the lines only once it read `start`, so a first exchange that breaks off
 //! leaves the application with the addresses of its task definition, never with half of them.
 //!
 //! A bootstrap that can start the application again writes [`QueueGateAck::Restarts`] before the
 //! first [`QueueGateAck::Applied`], and keeps the connection. Each further exchange on it then has
 //! the bootstrap stop the application and start it with the addresses of that exchange alone: a
-//! variable that isn't set has its value of the task definition.
+//! variable that isn't set has its value of the task definition. One that breaks off before
+//! `start` leaves the running application as it is.
 
 use std::{fmt, str::FromStr, time::Duration};
 
@@ -83,23 +84,23 @@ impl FromStr for QueueGateMessage {
 /// One line the bootstrap writes to the workload companion over [`QUEUE_GATE_SOCKET_ENV`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueGateAck {
-    /// The bootstrap stays with the application, and takes further exchanges on this connection.
-    Restarts,
     /// The application's environment has every address the companion sent.
     ///
-    /// Without it, the companion has to take the application for one that reads the queues of its
-    /// task definition: a `start` written just as the bootstrap gave up stays unread. After a
-    /// further exchange it says that the application before has ended and one with the new
-    /// addresses runs.
+    /// Without it in the first exchange, the companion has to take the application for one that
+    /// reads the queues of its task definition: a `start` written just as the bootstrap gave up
+    /// stays unread. In a further exchange it says that the application before has ended and one
+    /// with the new addresses runs. Without it there, nobody knows which of the two runs.
     Applied,
+    /// The bootstrap stays with the application, and takes further exchanges on this connection.
+    Restarts,
 }
 
 /// The text of the message, without a line ending, which the writer adds.
 impl fmt::Display for QueueGateAck {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Restarts => formatter.write_str("restarts"),
             Self::Applied => formatter.write_str("applied"),
+            Self::Restarts => formatter.write_str("restarts"),
         }
     }
 }
@@ -109,8 +110,8 @@ impl FromStr for QueueGateAck {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text {
-            "restarts" => Ok(Self::Restarts),
             "applied" => Ok(Self::Applied),
+            "restarts" => Ok(Self::Restarts),
             _ => Err(UnknownGateLine),
         }
     }

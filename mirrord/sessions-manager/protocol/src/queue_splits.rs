@@ -27,8 +27,9 @@ use crate::ReplicaId;
 /// developers may split, as a JSON array of [`QueueDeclaration`]s, e.g.
 /// `[{"id":"orders","kind":"SQS","env":"ORDERS_QUEUE_URL"}]`.
 ///
-/// It is also the admin's consent to restart the service when a split starts and ends. Without it
-/// the application starts with no wait, and nothing restarts it. A queue with
+/// It is also the admin's consent to restart the service when a split starts and ends, or only the
+/// application in its tasks with [`SPLIT_QUEUES_RESTART_ENV`]. Without it the application starts
+/// with no wait, and nothing restarts it. A queue with
 /// `"split":"always"` ([`SplitWhen::Always`]) is split without a session, so that an application
 /// reads the temporary queue from its start and a session waits for no restart.
 /// [`SPLIT_QUEUES_WHEN_ENV`] can say that for every queue at once. A variable that holds more than
@@ -50,12 +51,14 @@ pub const SPLIT_QUEUES_WHEN_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_WHEN";
 ///
 /// With `app`, the bootstrap stays as the container's main process and runs the application as
 /// its child, so that it can stop the application and start it again inside the running task
-/// ([`AppReplica::restarts_in_place`]). Without the variable, with an empty one or with
-/// `service`, the resource manager restarts the service, which replaces its tasks.
+/// ([`AppReplica::restarts_in_place`]). The resource manager still restarts the service when a
+/// task can't do that, or takes too long. Without the variable, with an empty one or with any
+/// other value than `app`, it always restarts the service, which replaces its tasks.
 pub const SPLIT_QUEUES_RESTART_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_RESTART";
 
 /// How long an application that is restarted in place has between the signal to stop and being
-/// killed. It is the time that ECS gives a container by default.
+/// killed. It is the time that ECS gives a container by default. A longer `stopTimeout` of the
+/// task definition doesn't change it, since nothing inside a container can read that value.
 pub const APP_STOP_GRACE: Duration = Duration::from_secs(30);
 
 /// How often the sessions-manager pings the peer of a queue splitting WebSocket.
@@ -91,8 +94,9 @@ pub enum SplitQueueKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitWhen {
-    /// From a developer's first session until some time after the last one. The service is
-    /// restarted when that starts and when it ends, and outside that time it reads its own queue.
+    /// From a developer's first session until some time after the last one. The service, or with
+    /// [`SPLIT_QUEUES_RESTART_ENV`] only its application, is restarted when that starts and when it
+    /// ends, and outside that time it reads its own queue.
     #[default]
     OnSession,
     /// From the first connected replica that declares the queue so, with or without a session,

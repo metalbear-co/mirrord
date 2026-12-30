@@ -11,13 +11,15 @@
 //!
 //! An application that gets no answer in time starts with the queues of its task definition. It
 //! then takes messages a developer's filter would have matched. The resource manager sees that from
-//! what the companion says, and restarts the service, up to a limit.
+//! what the companion says, and restarts the service, up to a limit, unless the application can be
+//! restarted alone.
 //!
 //! A bootstrap that stays with the application ([`QueueGateAck::Restarts`]) can start it again, so
 //! the companion also takes the answers that come while the application runs. When one names other
 //! addresses than the application has, the bootstrap stops the application and starts it with
 //! those, and the task goes on. Until then the companion says that the application reads the
-//! queues it had.
+//! queues it had. When the bootstrap doesn't confirm the start, the companion says that this task
+//! can't restart its application anymore, and the resource manager restarts the service.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -590,8 +592,11 @@ impl QueueCompanion {
             if started {
                 self.started(addresses);
             } else {
-                // What the application reads isn't known to have changed. The resource manager
-                // restarts the service for it.
+                // What the application reads isn't known to have changed.
+                tracing::warn!(
+                    "Failed to start the application again for other queues, so this task's \
+                     queues change only when the service is restarted"
+                );
                 *gate = None;
                 self.replica.restarts_in_place = false;
             }
