@@ -32,8 +32,8 @@ use mirrord_protocol::{ClientMessage, DaemonMessage, GetEnvVarsRequest};
 use mirrord_protocol_io::{Agent, Connection};
 use mirrord_remote_layer_protocol::{APP_ARGV_ENV, APP_ARGV_ERROR_ENV, OWNER_IDLE_TIMEOUT};
 use mirrord_sessions_manager_client::{
-    AgentClient, AssignedConnection, AwsBatchJob, DirectTransport, EndpointSource, GateState,
-    OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
+    AgentClient, AgentSubscriptionOptions, AssignedConnection, DirectTransport, EndpointSource,
+    GateState, OperatorTransport, ReplicaId, ServiceScope, SessionsManagerClientError,
     SessionsManagerEndpoint,
 };
 use socket2::SockRef;
@@ -1330,13 +1330,12 @@ fn select_sessions_manager(
 /// identity. The caller must poll the token-refresh future alongside the companion loop so a
 /// permanent authentication failure stops the companion with an error.
 ///
-/// `aws_batch` and `gate` go to either sessions-manager, but only the operator selects tasks by the
-/// one and admits them through the other.
+/// `options` go to either sessions-manager, but only the operator selects tasks by their
+/// `aws_batch` and admits them through their `gate`.
 async fn start_control_plane(
     scope: ServiceScope,
     replica_id: ReplicaId,
-    aws_batch: Option<AwsBatchJob>,
-    gate: Option<GateState>,
+    options: AgentSubscriptionOptions,
     cancellation_token: CancellationToken,
 ) -> AgentResult<(
     AgentClient,
@@ -1378,8 +1377,7 @@ async fn start_control_plane(
                 AgentClient::start(
                     scope,
                     replica_id,
-                    aws_batch,
-                    gate,
+                    options,
                     DirectTransport::from_env(endpoint)?,
                     cancellation_token,
                 )?,
@@ -1411,14 +1409,7 @@ async fn start_control_plane(
     let token_refresh = Box::pin(async move { factory.run_token_refresh(connection).await });
 
     Ok((
-        AgentClient::start(
-            scope,
-            replica_id,
-            aws_batch,
-            gate,
-            transport,
-            cancellation_token,
-        )?,
+        AgentClient::start(scope, replica_id, options, transport, cancellation_token)?,
         Some(token_refresh),
     ))
 }
@@ -1493,8 +1484,11 @@ async fn start_agent_workload_companion(args: Args) -> AgentResult<()> {
                 service,
             },
             replica_id.into(),
-            aws_batch,
-            admission.as_ref().map(|_| GateState::Pending),
+            AgentSubscriptionOptions {
+                aws_batch,
+                gate: admission.as_ref().map(|_| GateState::Pending),
+                suspends: envs::REMOTE_SUSPENDS.from_env_or_default(),
+            },
             cancellation_token.clone(),
         ) => result?,
     };

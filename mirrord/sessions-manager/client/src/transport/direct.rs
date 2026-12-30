@@ -20,7 +20,8 @@ use mirrord_operator_websocket::{
 };
 use mirrord_protocol_io::ProtocolEndpoint;
 use mirrord_sessions_manager_protocol::{
-    AssignmentSubscription, ConnectionAssignment, ServiceScope, SessionList,
+    AgentSubscriptionOptions, AssignmentSubscription, ConnectionAssignment,
+    SUBSCRIPTION_OPTIONS_HEADER, ServiceScope, SessionList, SubscriptionOptions,
 };
 use reqwest::StatusCode;
 use tokio::time::Instant;
@@ -267,14 +268,38 @@ impl DirectTransport {
     }
 }
 
+/// The part of `subscription_options` that a standalone or MetalBear Cloud sessions-manager reads:
+/// an agent's [`AgentSubscriptionOptions::suspends`], and nothing else.
+///
+/// The rest describes the customer's workload (the Batch job, which tasks a developer wants) and
+/// stays in the cluster: only the operator-hosted sessions-manager selects tasks by their tags or
+/// gates them. A sessions-manager that predates `suspends` reads the header leniently and ignores
+/// it.
+fn direct_subscription_options(
+    subscription: &AssignmentSubscription,
+    subscription_options: Option<&str>,
+) -> Option<String> {
+    let AssignmentSubscription::Agent(_) = subscription else {
+        return None;
+    };
+    // The agent's own client encoded the value, from these same options.
+    let options = AgentSubscriptionOptions::decode(subscription_options?.as_bytes()).ok()?;
+    options.suspends.then(|| {
+        AgentSubscriptionOptions {
+            suspends: true,
+            ..Default::default()
+        }
+        .encode()
+    })
+}
+
 impl SessionsManagerTransport for DirectTransport {
-    /// Ignores `subscription_options`: only the operator-hosted sessions-manager reads them, and
-    /// the standalone and MetalBear Cloud sessions-managers select no tasks by their tags.
+    /// Sends of `subscription_options` only what [`direct_subscription_options`] keeps.
     async fn subscribe_assignments(
         &self,
         scope: &ServiceScope,
         subscription: &AssignmentSubscription,
-        _subscription_options: Option<&str>,
+        subscription_options: Option<&str>,
     ) -> Result<ControlPlaneEventStream, SessionsManagerClientError> {
         let deadline = Instant::now() + RESPONSE_HEADER_TIMEOUT;
         let endpoint = self
@@ -290,13 +315,16 @@ impl SessionsManagerTransport for DirectTransport {
         let credentials =
             with_deadline(Some(deadline), self.credentials.control_plane_headers()).await??;
         let sent_authorization = credentials.contains_key(AUTHORIZATION);
-        let request = self
+        let mut request = self
             .http
             .get(endpoint)
             .query(subscription)
             .headers(credentials)
-            .header(ACCEPT, "text/event-stream")
-            .send();
+            .header(ACCEPT, "text/event-stream");
+        if let Some(options) = direct_subscription_options(subscription, subscription_options) {
+            request = request.header(SUBSCRIPTION_OPTIONS_HEADER, options);
+        }
+        let request = request.send();
         let response = with_deadline(Some(deadline), request).await??;
         self.check_refused(response.status(), sent_authorization)?;
         verify_event_stream(response.status(), response.headers())?;
