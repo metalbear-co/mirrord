@@ -41,7 +41,7 @@ pub struct IgnoreSnapshot {
 
     /// The sources of rules, in git's order of precedence, lowest first: the global excludes
     /// file, `.git/info/exclude`, every `.gitignore` from the repository's root down, and last
-    /// the `ignore` list of the entry in `mirrord-up.yaml`. A later source decides over an
+    /// the `ignore` list of the entry or of the migration. A later source decides over an
     /// earlier one, so a `!` pattern in it can re-include a path.
     pub sources: Vec<IgnoreSource>,
 }
