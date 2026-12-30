@@ -13,9 +13,11 @@
 //!
 //! A bootstrap that can start the application again writes [`QueueGateAck::Restarts`] before the
 //! first [`QueueGateAck::Applied`], and keeps the connection. Each further exchange on it then has
-//! the bootstrap stop the application and start it with the addresses of that exchange alone: a
-//! variable that isn't set has its value of the task definition. One that breaks off before
-//! `start` leaves the running application as it is.
+//! the bootstrap start a second application with the addresses of that exchange alone, and stop the
+//! running one once the second is up: a variable that isn't set has its value of the task
+//! definition. An exchange that breaks off before `start`, or whose application doesn't come up,
+//! leaves the running application as it is. In the second case the bootstrap closes the
+//! connection.
 
 use std::{fmt, str::FromStr, time::Duration};
 
@@ -88,9 +90,8 @@ pub enum QueueGateAck {
     ///
     /// Without it in the first exchange, the companion has to take the application for one that
     /// reads the queues of its task definition: a `start` written just as the bootstrap gave up
-    /// stays unread. In a further exchange it says that the application before has ended and one
-    /// with the new addresses runs. Without it there, the companion can't
-    /// tell which of the two runs.
+    /// stays unread. In a further exchange it says that an application with the new addresses runs
+    /// and the one before it has ended.
     Applied,
     /// The bootstrap stays with the application, and takes further exchanges on this connection.
     Restarts,

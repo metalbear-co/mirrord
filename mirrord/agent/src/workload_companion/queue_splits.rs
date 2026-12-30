@@ -16,10 +16,12 @@
 //!
 //! A bootstrap that stays with the application ([`QueueGateAck::Restarts`]) can start it again, so
 //! the companion also takes the answers that come while the application runs. When one names other
-//! addresses than the application has, the bootstrap stops the application and starts it with
-//! those, and the task goes on. Until then the companion says that the application reads the
-//! queues it had. When the bootstrap doesn't confirm the start, the companion says that this task
-//! can't restart its application anymore, and the resource manager restarts the service.
+//! addresses than the application has, the bootstrap starts a second application with those next to
+//! it, and stops the first once the second is up. Until then the companion says that the
+//! application reads the queues it had, and which ones the second is given
+//! ([`AppReplica::starting`]). When the bootstrap doesn't confirm that the second took over, the
+//! first goes on, and the companion says that this task can't restart its application anymore, so
+//! the resource manager restarts the service.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -305,9 +307,9 @@ impl QueueGate {
         }
     }
 
-    /// Starts the application with `addresses`, which [`usable`] returned for `queues`, after it
-    /// stopped the one that runs. Returns whether the bootstrap
-    /// confirmed that an application runs with them.
+    /// Starts the application with `addresses`, which [`usable`] returned for `queues`, in the
+    /// place of the one that runs. Returns whether the bootstrap confirmed that only an
+    /// application with them runs.
     async fn start(&mut self, queues: &[AppQueue], addresses: &BTreeMap<String, String>) -> bool {
         let mut lines = queues
             .iter()
@@ -391,6 +393,7 @@ pub(crate) async fn run(
                 addresses: BTreeMap::new(),
             },
             restarts_in_place: false,
+            starting: None,
         },
         platform_resolved: false,
         scope,
@@ -574,12 +577,19 @@ impl QueueCompanion {
                 redirected_queues = ?addresses.keys().collect::<Vec<_>>(),
                 "Starting the application again to change the queues it reads"
             );
+            // Before the second application runs, since it may read its queues from its first
+            // moment on.
+            self.replica.starting = Some(addresses.clone());
+            if let Err(error) = socket.send(&self.replica).await {
+                self.replica.starting = None;
+                return error;
+            }
             let mut lost = None;
             let started = {
                 let started = open.start(&self.replica.queues, &addresses);
                 pin!(started);
                 // The connection is read meanwhile, since it is lost when its pings aren't
-                // answered for as long as an application may take to stop.
+                // answered for as long as an application may take to start and to stop.
                 loop {
                     select! {
                         started = &mut started => break started,
@@ -590,10 +600,10 @@ impl QueueCompanion {
                     }
                 }
             };
+            self.replica.starting = None;
             if started {
                 self.started(addresses);
             } else {
-                // What the application reads isn't known to have changed.
                 tracing::warn!(
                     "Failed to start the application again for other queues, so this task's \
                      queues change only when the service is restarted"

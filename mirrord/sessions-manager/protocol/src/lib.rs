@@ -30,7 +30,7 @@ pub use data_plane::{
 };
 pub use error::SessionsManagerProtocolError;
 pub use queue_splits::{
-    ALL_QUEUES, APP_STOP_GRACE, AppAddresses, AppPlatform, AppQueue, AppReplica,
+    ALL_QUEUES, APP_START_LIMIT, APP_STOP_GRACE, AppAddresses, AppPlatform, AppQueue, AppReplica,
     EnvironmentAnswers, EnvironmentSnapshot, QUEUE_SPLITS_IDLE_TIMEOUT, QUEUE_SPLITS_PING_INTERVAL,
     QueueDeclaration, QueueSettings, ReplicaAnswer, ReplicaSnapshot, ReplicaState,
     SPLIT_QUEUES_ENV, SPLIT_QUEUES_RESTART_ENV, SPLIT_QUEUES_WHEN_ENV, SPLIT_SESSION_GRACE,

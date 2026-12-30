@@ -256,6 +256,14 @@ impl FromStr for GateAck {
 /// `LD_PRELOAD` for a child started with an environment that doesn't list it.
 pub const REMOTE_LAYER_PATH_ENV: &str = "MIRRORD_REMOTE_LAYER_PATH";
 
+/// Environment variable with which the bootstrap has the remote layer make every port that the
+/// application binds shareable (`SO_REUSEPORT`), by setting it to anything.
+///
+/// The bootstrap sets it for an application that it may replace by starting a second one next to
+/// it. The second one binds the same ports, which the kernel only allows when the sockets of both
+/// were made so before they were bound.
+pub const SHARE_PORTS_ENV: &str = "MIRRORD_REMOTE_SHARE_PORTS";
+
 /// Metadata sent alongside a transferred accepted socket fd on the connection handoff side channel.
 #[derive(Encode, Decode, Debug, Eq, PartialEq, Hash, Clone)]
 pub struct ConnectionHandoffRequest {

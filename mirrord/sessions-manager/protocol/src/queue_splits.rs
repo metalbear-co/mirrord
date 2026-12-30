@@ -50,11 +50,17 @@ pub const SPLIT_QUEUES_WHEN_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_WHEN";
 /// read other queues.
 ///
 /// With `app`, the bootstrap stays as the container's main process and runs the application as
-/// its child, so that it can stop the application and start it again inside the running task
-/// ([`AppReplica::restarts_in_place`]). The resource manager still restarts the service when a
-/// task can't do that, or takes too long. Without the variable, with an empty one or with any
-/// other value than `app`, it always restarts the service, which replaces its tasks.
+/// its child, so that it can replace the application inside the running task
+/// ([`AppReplica::restarts_in_place`]). It starts a second one next to the first, and stops the
+/// first once the second is up, so for a moment the container needs the memory of both. The
+/// resource manager still restarts the service when a task can't do that, or takes too long.
+/// Without the variable, with an empty one or with any other value than `app`, it always restarts
+/// the service, which replaces its tasks.
 pub const SPLIT_QUEUES_RESTART_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_RESTART";
+
+/// How long an application that is started next to a running one may take to be up. Past it, it is
+/// stopped, and the running one goes on.
+pub const APP_START_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long an application that is restarted in place has between the signal to stop and being
 /// killed. It is the time that ECS gives a container by default. The `stopTimeout` of the task
@@ -242,10 +248,16 @@ pub struct AppReplica {
     pub state: ReplicaState,
     /// The agent can start the running application again with other addresses, see
     /// [`SPLIT_QUEUES_RESTART_ENV`]. It does so when it gets [`AppAddresses`] that differ from
-    /// those in [`Self::state`], which stays as it is until the application runs with the new
-    /// ones. An agent that predates it sends none.
+    /// those in [`Self::state`], which stays as it is until only an application with the new ones
+    /// runs. An agent that predates it sends none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restarts_in_place: bool,
+    /// What the application was given that the bootstrap starts next to the one in
+    /// [`Self::state`], by queue id as there. Both run until the first one has stopped, and then
+    /// this is [`None`] again and the state has these addresses. So a queue that is named here may
+    /// be read already, while those of the state still are. An agent that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<BTreeMap<String, String>>,
 }
 
 impl AppReplica {
@@ -591,6 +603,7 @@ mod tests {
                     addresses: [("orders".to_owned(), "https://sqs/tmp".to_owned())].into(),
                 },
                 restarts_in_place: false,
+                starting: None,
             },
         };
         let expected = json!({
