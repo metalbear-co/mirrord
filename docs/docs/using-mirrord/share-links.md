@@ -39,6 +39,8 @@ Share link: https://alice-k3x9pd.preview.example.com
 Requests to it reach your application while it listens on port 8080, and get an error page otherwise. The link lasts as long as this session. ...
 ```
 
+In this example, the `checkout` Service sends its port `80` to port `8080` of the container, so the link uses port `8080` and your local application must listen on it. Your port may differ; see [Which port the link opens](#which-port-the-link-opens).
+
 The host starts with the session's [key](https://metalbear.com/mirrord/docs/config/options#root-key) followed by a random suffix.
 
 You can also enable sharing in your configuration file with [`share`](https://metalbear.com/mirrord/docs/config/options#root-share) or by setting `MIRRORD_SHARE=true`:
@@ -92,7 +94,9 @@ In `steal` mode, a shared session without an `http_filter` doesn't steal the who
 
 The link forwards to one port of the target, named in the message under the link, and your application must listen on it.
 
-By default, mirrord picks from the target container's declared ports that aren't in `feature.network.incoming.ignore_ports`: the one behind Service port `80`, or else behind the Service's first port that leads to one. List ports in `feature.network.incoming.ports` to pick another, and use `feature.network.incoming.port_mapping` (`[local, remote]`) when your application listens on a different local port. Here, the link targets port `8080` while the local application listens on `3000`:
+By default, the link uses the container port that the Service's port `80` sends traffic to (its `targetPort`). If the Service has no usable port `80`, mirrord uses the first Service port that leads to an eligible container port. A container port is eligible if the target container declares it and it isn't in `feature.network.incoming.ignore_ports`.
+
+List ports in `feature.network.incoming.ports` to pick another, and use `feature.network.incoming.port_mapping` (`[local, remote]`) when your application listens on a different local port. Here, the link targets port `8080` while the local application listens on `3000`:
 
 ```json
 {
