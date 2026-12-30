@@ -242,7 +242,7 @@ impl PreviewSyncConfig {
 }
 
 /// Checks `path`, a container directory that uploaded files replace, and returns its
-/// [`components`]. It can't be the root, or lie under a [`RESERVED_SYNC_PATHS`] path.
+/// `components`. It can't be the root, or lie under a [`RESERVED_SYNC_PATHS`] path.
 pub fn check_directory<'a>(
     option: &'static str,
     path: &'a str,
