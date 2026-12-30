@@ -39,25 +39,30 @@ use crate::{
     client::{
         error::{OperatorApiError, OperatorOperation},
         keep_alive_while,
+        preview_sync::{RuleSources, TreeListing},
     },
-    crd::db_branching::{
-        branch_database::{
-            BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
-            DialectConfig, DynamodbOptions, GenericCopySpec, GenericExecProbeSpec,
-            GenericHttpGetProbeSpec, GenericOptions, GenericReadinessSpec, MariadbOptions,
-            MigrationsSpec, MongodbOptions, MssqlOptions, MysqlOptions, PgAdditionalDatabase,
-            PostgresOptions, RedisOptions, S3Options, SpannerOptions, SqlBranchCopyConfig,
-            TurbopufferOptions,
+    crd::{
+        db_branching::{
+            branch_database::{
+                BranchDatabase, BranchDatabaseSpec, ClickhouseOptions, CockroachdbOptions,
+                DialectConfig, DynamodbOptions, GenericCopySpec, GenericExecProbeSpec,
+                GenericHttpGetProbeSpec, GenericOptions, GenericReadinessSpec, MariadbOptions,
+                MigrationsSpec, MongodbOptions, MssqlOptions, MysqlOptions, PgAdditionalDatabase,
+                PostgresOptions, RedisOptions, S3Options, SpannerOptions, SqlBranchCopyConfig,
+                TurbopufferOptions,
+            },
+            core::{
+                BranchDatabasePhase, BranchDatabaseStatus, ConnectionParamsSpec,
+                ConnectionSource as CrdConnectionSource, IamAuthConfig as CrdIamAuthConfig,
+                MigrationPhase, MigrationRun,
+            },
+            mongodb::{MongodbBranchDatabase, MongodbBranchDatabaseSpec},
+            mysql::{MysqlBranchDatabase, MysqlBranchDatabaseSpec},
+            pg::{PgBranchDatabase, PgBranchDatabaseSpec},
         },
-        core::{
-            BranchDatabasePhase, BranchDatabaseStatus, ConnectionParamsSpec,
-            ConnectionSource as CrdConnectionSource, IamAuthConfig as CrdIamAuthConfig,
-            MigrationPhase, MigrationRun,
-        },
-        mongodb::{MongodbBranchDatabase, MongodbBranchDatabaseSpec},
-        mysql::{MysqlBranchDatabase, MysqlBranchDatabaseSpec},
-        pg::{PgBranchDatabase, PgBranchDatabaseSpec},
+        preview::sync_config::check_directory,
     },
+    sync::TreeUpload,
     types::{OPERATOR_ISOLATION_MARKER_ENV, OPERATOR_OWNERSHIP_LABEL},
 };
 
@@ -2029,7 +2034,7 @@ impl UnifiedDatabaseBranchParams {
 }
 
 /// Turns the migrations config into the CRD spec.
-fn read_migrations(
+pub(crate) fn read_migrations(
     config: Option<&SqlBranchMigrationsConfig>,
 ) -> Result<Option<MigrationsSpec>, OperatorApiError> {
     let Some(config) = config else {
@@ -2082,6 +2087,33 @@ fn read_migrations(
         })),
         SqlBranchMigrationsConfig::Container {
             image,
+            path: Some(path),
+            remote,
+            ignore,
+            command,
+            args,
+            env,
+        } => {
+            // The config check refuses a `path` without `remote`, and the empty path that stands
+            // for one here is refused below.
+            let remote = remote.clone().unwrap_or_default();
+            check_directory(MIGRATIONS_REMOTE, &remote)?;
+
+            Ok(Some(MigrationsSpec::ContainerUpload {
+                image: image.clone(),
+                remote,
+                upload: read_migration_upload(path, ignore)?,
+                command: command.clone(),
+                args: args.clone(),
+                env: env.clone(),
+            }))
+        }
+        // Everything the migrations need lives inside `image`, so nothing is uploaded.
+        SqlBranchMigrationsConfig::Container {
+            image,
+            path: None,
+            remote: _,
+            ignore: _,
             command,
             args,
             env,
@@ -2096,9 +2128,7 @@ fn read_migrations(
 
 /// Builds the upload archive for a local migrations directory, within the size limit the
 /// operator's ConfigMap can carry.
-pub(crate) fn read_migration_archive(
-    path: &std::path::Path,
-) -> Result<ByteString, OperatorApiError> {
+fn read_migration_archive(path: &std::path::Path) -> Result<ByteString, OperatorApiError> {
     let archive =
         build_migration_archive(path).map_err(|error| OperatorApiError::MigrationsRead {
             path: path.display().to_string(),
@@ -2116,6 +2146,76 @@ pub(crate) fn read_migration_archive(
     }
 
     Ok(ByteString(archive))
+}
+
+/// What a `container` migration never uploads unless a `!` line of `migrations.ignore` asks for it.
+/// These files usually hold credentials, and a project can lack a `.gitignore` that names them. The
+/// upload ends up in a ConfigMap, which more users can read than a Secret.
+const SECRET_FILES: [&str; 2] = [".env", ".env.*"];
+
+/// The option that names where an uploaded migration directory lands, for error messages.
+pub(crate) const MIGRATIONS_REMOTE: &str = "feature.db_branches[].migrations.remote";
+
+/// How many paths the error about an upload over the limit names.
+const LARGEST_PATHS: usize = 3;
+
+/// Packs the local directory that a `container` migration runs with, by the rules of a preview's
+/// code sync with [`SECRET_FILES`] added before the lines of `ignore`.
+///
+/// The bytes only depend on the files, their modes and the ignore rules, so an unchanged directory
+/// doesn't run the migrations of a reused branch again.
+fn read_migration_upload(
+    path: &std::path::Path,
+    ignore: &[String],
+) -> Result<ByteString, OperatorApiError> {
+    let read_error = |error: std::io::Error| OperatorApiError::MigrationsRead {
+        path: path.display().to_string(),
+        error: error.to_string(),
+    };
+
+    let ignore = SECRET_FILES
+        .into_iter()
+        .map(str::to_owned)
+        .chain(ignore.iter().cloned())
+        .collect::<Vec<_>>();
+    let tree = RuleSources::new(path)
+        .and_then(|sources| TreeListing::new_watching(&sources, &ignore, &mut |_| Ok(())))
+        .map_err(read_error)?;
+    let encoded = match tree.pack_upload(path) {
+        Ok(upload) if upload.plan.files == 0 => {
+            return Err(OperatorApiError::MigrationsRead {
+                path: path.display().to_string(),
+                error: "it holds no files to upload, or git's ignore rules and \
+                        `migrations.ignore` leave all of them out"
+                    .to_owned(),
+            });
+        }
+        // The ignore rules travel next to the archive, so an archive within the limit can still
+        // make an upload over it.
+        Ok(upload) => {
+            Some(upload.encode()).filter(|encoded| encoded.len() <= TreeUpload::MAX_BYTES)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => None,
+        Err(error) => return Err(read_error(error)),
+    };
+
+    let Some(encoded) = encoded else {
+        let largest = tree
+            .sizes(path)
+            .map_err(read_error)?
+            .into_iter()
+            .take(LARGEST_PATHS)
+            .map(|(name, size)| format!("`{}` {size} bytes", name.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(OperatorApiError::MigrationsUploadTooLarge {
+            path: path.display().to_string(),
+            limit: TreeUpload::MAX_BYTES,
+            largest,
+        });
+    };
+
+    Ok(ByteString(encoded))
 }
 
 /// Builds a gzipped tar of a migration directory tree.
@@ -3753,6 +3853,9 @@ mod test {
     fn read_migrations_container_passes_through() {
         let config = SqlBranchMigrationsConfig::Container {
             image: "example.com/app:1".to_owned(),
+            path: None,
+            remote: None,
+            ignore: Vec::new(),
             command: Some(vec!["./db_setup.sh".to_owned()]),
             args: None,
             env: BTreeMap::from([("SNAPSHOT_JOB".to_owned(), "true".to_owned())]),

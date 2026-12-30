@@ -1331,6 +1331,11 @@ pub enum NewOperatorFeature {
     /// their branches on another cluster without this.
     MultiClusterPreviewBranches,
 
+    /// This operator understands `flavor: containerUpload` in a branch's `migrations`, which
+    /// uploads a local directory into the migration container. Gated so the CLI fails fast: an
+    /// older operator's CRD schema rejects the flavor with an error that doesn't name the config.
+    ContainerMigrationsUpload,
+
     /// This variant is what a client sees when the operator includes a feature the client is not
     /// yet aware of, because it was introduced in a version newer than the client's.
     #[schemars(skip)]
@@ -1385,6 +1390,7 @@ impl NewOperatorFeature {
             | Self::DbBranchConfigMapSource
             | Self::DbBranchUrlParam
             | Self::LiquibaseMigrations
+            | Self::ContainerMigrationsUpload
             | Self::PgBranchAdditionalDatabases
             | Self::DbBranchesFromSplitConfig
             | Self::DbBranchesSplitConfigCopyMode
@@ -1552,6 +1558,9 @@ impl Display for NewOperatorFeature {
             }
             NewOperatorFeature::DbBranchUrlParam => "DB branching url connection param",
             NewOperatorFeature::LiquibaseMigrations => "DB branching Liquibase migrations",
+            NewOperatorFeature::ContainerMigrationsUpload => {
+                "DB branching container migrations with an uploaded directory"
+            }
             NewOperatorFeature::PreviewCronJobTarget => "CronJob preview targets",
             NewOperatorFeature::PreviewLabelTarget => "label preview targets",
             NewOperatorFeature::PreviewSpecResources => "preview specs from manifest files",
@@ -1720,6 +1729,7 @@ impl NewOperatorFeature {
             | NewOperatorFeature::DbBranchConfigMapSource
             | NewOperatorFeature::DbBranchUrlParam
             | NewOperatorFeature::LiquibaseMigrations
+            | NewOperatorFeature::ContainerMigrationsUpload
             | NewOperatorFeature::SubscribeEventOptions
             | NewOperatorFeature::QueueSplittingWithComposedFilters
             | NewOperatorFeature::KeylessCi

@@ -285,6 +285,45 @@ pub struct EntryPlan {
     pub rules: IgnoreSnapshot,
 }
 
+/// A whole local directory that a container unpacks once, before its command runs, without a
+/// connection to the CLI. A branch database's migrations carry their code this way.
+///
+/// The CLI and the operator that unpacks it can have different versions, so it changes only as
+/// [`SyncFrame`] does.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub struct TreeUpload {
+    /// What the archive holds and which paths it leaves out, as a full push of the directory would
+    /// declare it.
+    pub plan: EntryPlan,
+
+    /// The gzip-compressed tar stream of the directory.
+    pub archive: Vec<u8>,
+}
+
+impl TreeUpload {
+    /// The largest encoded upload. It travels in a ConfigMap, which holds at most 1 MiB, and in
+    /// the branch database that the ConfigMap is made from, whose base64 text must stay below
+    /// etcd's request limit of 1.5 MiB.
+    pub const MAX_BYTES: usize = 1024 * 1024;
+
+    /// Encodes the upload with the `bincode` configuration of [`SyncFrame`].
+    pub fn encode(&self) -> Vec<u8> {
+        bincode::encode_to_vec(self, bincode::config::standard()).expect("an upload always encodes")
+    }
+
+    /// Decodes an upload that [`TreeUpload::encode`] produced. Like [`SyncFrame::decode`], it
+    /// refuses a length over its limit before it allocates it.
+    pub fn decode(bytes: &[u8]) -> Result<Self, bincode::error::DecodeError> {
+        // The decoder counts what the rules take in memory: an empty line is one encoded byte and
+        // a `String` of 24.
+        const DECODE_LIMIT: usize = 32 * TreeUpload::MAX_BYTES;
+
+        let config = bincode::config::standard().with_limit::<DECODE_LIMIT>();
+        let (upload, _) = bincode::decode_from_slice(bytes, config)?;
+        Ok(upload)
+    }
+}
+
 /// What a push changed in one entry.
 #[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryCounts {
@@ -323,7 +362,7 @@ pub enum RejectReason {
     #[strum(
         to_string = "`{0}` would replace a directory that the sync's rules ignore, or that holds \
                      ignored paths, which a sync never deletes; ignore `{0}`, or remove that \
-                     directory in the preview pod"
+                     directory from the container"
     )]
     Conflict(String),
 

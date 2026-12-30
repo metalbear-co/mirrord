@@ -22,7 +22,10 @@ use mirrord_config::{
 };
 
 use crate::{
-    client::{database_branches::read_migration_archive, error::OperatorApiError},
+    client::{
+        database_branches::{MIGRATIONS_REMOTE, read_migrations},
+        error::OperatorApiError,
+    },
     crd::{
         TARGET_NAMESPACE_ANNOTATION,
         db_branching::{
@@ -31,6 +34,7 @@ use crate::{
             },
             split_config::ResolveSplitConfigDbBranchesResponse,
         },
+        preview::sync_config::check_directory,
     },
 };
 
@@ -213,19 +217,30 @@ pub fn check_migrations_path(
     config: &DatabaseBranchConfig,
     paths: MigrationPaths<'_>,
 ) -> Result<(), OperatorApiError> {
-    let Some(path) = config
-        .migrations()
-        .and_then(SqlBranchMigrationsConfig::path)
+    let mut migrations = config.migrations().cloned();
+    let Some(path) = migrations
+        .as_mut()
+        .and_then(SqlBranchMigrationsConfig::path_mut)
     else {
         return Ok(());
     };
     match paths {
-        MigrationPaths::CurrentDirectory => read_migration_archive(path)?,
-        MigrationPaths::RelativeTo(directory) => read_migration_archive(&directory.join(path))?,
-        MigrationPaths::AbsoluteOnly if path.is_absolute() => read_migration_archive(path)?,
-        MigrationPaths::AbsoluteOnly => return Ok(()),
+        MigrationPaths::CurrentDirectory => {}
+        MigrationPaths::RelativeTo(directory) => *path = directory.join(&*path),
+        MigrationPaths::AbsoluteOnly if path.is_absolute() => {}
+        MigrationPaths::AbsoluteOnly => {
+            // Nothing that runs before the session changes whether `remote` is valid.
+            if let Some(SqlBranchMigrationsConfig::Container {
+                remote: Some(remote),
+                ..
+            }) = &migrations
+            {
+                check_directory(MIGRATIONS_REMOTE, remote)?;
+            }
+            return Ok(());
+        }
     };
-    Ok(())
+    read_migrations(migrations.as_ref()).map(drop)
 }
 
 /// Checks the requested migrations now on `config`, the entry `id`, as an inline entry's are

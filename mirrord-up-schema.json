@@ -1069,9 +1069,30 @@
               "type": "string",
               "const": "container"
             },
+            "ignore": {
+              "description": "More paths that the upload leaves out, written as the lines of a `.gitignore` in\n`path`, e.g. `tests/`. They take precedence over the other rules, so a `!` line uploads\na file that they leave out, e.g. `!.env.example`, unless its directory is ignored.\nRequires `path`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
             "image": {
               "description": "Full image reference for the migration container, including the tag.",
               "type": "string"
+            },
+            "path": {
+              "description": "Local directory to upload into the container before `command` runs, for running the\nmigrations of the working tree in an image that was built earlier. Requires `remote`.\n\nThe upload leaves out `.git`, `.jj`, `.env` and `.env.*` files, and the paths that git's\nignore rules or `ignore` match. It can be at most 1 MiB compressed.\n\nA relative path is resolved against the directory the session runs in. For a `mirrord\nup` service that is its `run.directory` when set. `mirrord preview up` and `mirrord\npreview sync` don't use `run`, so there it is the directory they are run from. In\n`services.<name>.migrations` of `mirrord-up.yaml`, it is resolved against the directory\nof that file instead.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "remote": {
+              "description": "Absolute path in the container that holds the uploaded directory, e.g. `/app`. It\nbecomes a mirror of `path`: what the image has there is gone, except at the paths that\nthe ignore rules match, such as an ignored `.venv`. It can't be `/`. Requires `path`.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false,
