@@ -878,12 +878,20 @@
       "additionalProperties": false
     },
     "CiFileConfig": {
-      "description": "Configuration for mirrord for CI.\n\n```json\n{\n  \"ci\": {\n    \"output_dir\": \"/tmp/mirrord/\",\n  }\n}\n```",
+      "description": "Configuration for mirrord for CI.\n\n```json\n{\n  \"ci\": {\n    \"auto_detect\": true,\n    \"output_dir\": \"/var/opt/mirrord\"\n  }\n}\n```",
       "type": "object",
       "properties": {
+        "auto_detect": {
+          "title": "ci.auto_detect {#ci-auto_detect}",
+          "description": "Whether `mirrord exec` starts a mirrord CI session, like `mirrord ci start --foreground`,\nwhen it detects that it runs on a CI runner. It detects CI runners from their environment\nvariables, such as `CI` and `GITHUB_ACTIONS`.\n\nSet this to `false` to run `mirrord exec` as an ordinary session on a CI runner. With the\nmirrord operator, an ordinary session can take a seat.\n\nThis has no effect on `mirrord ci` commands, or when `MIRRORD_CI_API_KEY` is set, because\n`mirrord exec` then always starts a mirrord CI session. It has no effect on Windows either,\nwhich has no mirrord CI sessions.\n\nIf mirrord versions older than `3.302.0` use the same config file, set the environment\nvariable `MIRRORD_CI_AUTO_DETECT` instead, because they reject a file with this option.\n\nDefaults to `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "output_dir": {
           "title": "ci.output_dir {#ci-output_dir}",
-          "description": "Path to a directory where `mirrord ci` will flush application's stdout and stderr.\n\nDefaults to `/tmp/mirrord/`.",
+          "description": "Path to a directory where mirrord CI sessions write the application's stdout and stderr. Each\nrun gets its own subdirectory.\n\nSessions in the background always write these files, by default to a `mirrord` directory in\nthe system's temporary directory, such as `/tmp/mirrord/`.\n\nSessions in the foreground leave the output in the terminal. If this option is set,\n`mirrord ci start --foreground` and a `mirrord exec` that runs as a CI session write it to\nfiles instead. `mirrord ci container --foreground` ignores this option.",
           "type": [
             "string",
             "null"
