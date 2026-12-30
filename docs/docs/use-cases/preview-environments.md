@@ -106,6 +106,23 @@ mirrord preview status
 
 Add `--failed` to list the environments that failed instead of the active ones.
 
+On operator `3.252.0` or later, an environment keeps running while one of its [database branches](../sharing-the-cluster/db-branching.md) is unavailable, and the status shows it as `degraded`, with the name of the `BranchDatabase` and the reason. In a [multi-cluster](../using-mirrord/multi-cluster.md) setup, the Primary needs that version. Scripts can read the same from the `BranchesReady` condition of the environment's `PreviewSession`, which is `False` while a branch is unavailable:
+
+```bash
+kubectl get previewsessions.preview.mirrord.metalbear.co <session> -n <namespace> \
+  -o jsonpath='{.status.conditions[?(@.type=="BranchesReady")]}'
+```
+
+`<session>` is the session name that `mirrord preview start` prints. In a multi-cluster setup, run the command on the Primary. If the Primary is not the Default cluster, `<namespace>` is the operator's, here and in the table below: the environment and its branches are both stored there.
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `BranchPending` | The branch is being rebuilt. | Nothing. The condition is `True` again once every branch is ready. |
+| `BranchFailed` | The branch failed for good. | Destroy it with `mirrord db-branches -n <namespace> destroy <name>`, then start every environment that uses it again. |
+| `BranchDeleted` | The branch is gone. | Start every environment that uses it again. An environment left without its branch fails when the operator restarts. |
+
+The operator checks every few seconds, so a shorter outage may not show.
+
 2. **Logs:** Print what a Preview Environment's pods have written. This is normally where the
 reason for a failure lives — a missing config file, a failed connection, a stack trace from the
 application itself:
