@@ -426,7 +426,7 @@ See [Autoscaling Like the Target](../use-cases/preview-environments.md#autoscali
 
 ##### `services.*.migrations`
 
-Replaces the [migrations](../sharing-the-cluster/db-branching/migrations.md) of the `dbBranches` entries on the workload's `MirrordSplitConfig`, keyed by entry id. Each value takes any `migrations` flavor, and a relative `path` resolves against the directory that contains `mirrord-up.yaml`. Entries without a key keep their own `migrations`. When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id. Requires mirrord CLI `3.295.0` or later.
+Replaces the [migrations](../sharing-the-cluster/db-branching/migrations.md) of the `dbBranches` entries on the workload's `MirrordSplitConfig`, keyed by entry id. Each value takes any `migrations` flavor the entry's database runs, and a relative `path` resolves against the directory that contains `mirrord-up.yaml`. Entries without a key keep their own `migrations`. When the workload has exactly one SQL entry, the value can be the migrations object itself, without the entry id. A ClickHouse entry gets them only when the workload has no other SQL entry. Requires mirrord CLI `3.295.0` or later.
 
 ```yaml
 migrations:

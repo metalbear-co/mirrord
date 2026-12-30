@@ -495,7 +495,8 @@ impl IamAuthConfig {
 /// ```
 ///
 /// Every entry, with the `orders-pg` entry running these migrations instead of its own (any
-/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations)):
+/// flavor of [`feature.db_branches[].migrations`](#feature-db_branches-sql-migrations) that the
+/// entry's database runs):
 /// ```json
 /// {
 ///   "feature": {
@@ -508,8 +509,8 @@ impl IamAuthConfig {
 /// ```
 ///
 /// When the workload has exactly one SQL entry, `migrations` can be the migrations object
-/// itself, without the entry id. ClickHouse entries count only for the `container` flavor, the one
-/// they run:
+/// itself, without the entry id. ClickHouse entries count only when the workload has no other SQL
+/// entry:
 /// ```json
 /// {
 ///   "feature": {
@@ -1173,25 +1174,17 @@ impl DatabaseBranchConfig {
         sql_migrations_slot!(self, &).is_some()
     }
 
-    /// Whether this branch can run `migrations`. ClickHouse takes only the container flavor:
-    /// neither Flyway nor Liquibase connects to it without a community plugin, which their default
-    /// images don't carry.
-    pub fn can_run_migrations(&self, migrations: &SqlBranchMigrationsConfig) -> bool {
-        match self {
-            Self::Clickhouse(_) => {
-                matches!(migrations, SqlBranchMigrationsConfig::Container { .. })
-            }
-            _ => self.supports_migrations(),
-        }
-    }
-
     /// Checks [`Self::migrations`] against the branch's database, as config verification does.
     pub fn verify_migrations(&self) -> Result<(), ConfigError> {
         let Some((migrations, database)) = self.migrations().zip(self.database()) else {
             return Ok(());
         };
 
-        if !self.can_run_migrations(migrations) {
+        // Neither Flyway nor Liquibase connects to ClickHouse without a community plugin, which
+        // the operator's default images don't carry.
+        if matches!(self, Self::Clickhouse(_))
+            && !matches!(migrations, SqlBranchMigrationsConfig::Container { .. })
+        {
             return Err(ConfigError::Conflict(
                 "`feature.db_branches[].migrations` on a ClickHouse branch supports only \
                  `flavor: container`. Set it, with an `image` that runs your migration tool."

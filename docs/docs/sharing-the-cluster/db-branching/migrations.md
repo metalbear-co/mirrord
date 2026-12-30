@@ -325,7 +325,7 @@ A branch serves both ClickHouse protocols, and the operator injects the port of 
 | The native protocol (`clickhouse-client`, `clickhouse+native://`) | `9000` | `MIRRORD_DB_PORT`, and the variables named in `connection` |
 | HTTP (`clickhouse+http://`, `clickhousedb://`) | `8123` | Not injected, write it in `migrations.env` |
 
-For example, for Alembic with `clickhouse-sqlalchemy` over HTTP, when the app reads its database URL from `DATABASE_URL`:
+For example, for an app that connects over the native protocol with `DATABASE_URL`, and an Alembic setup that reads an HTTP address for `clickhouse-sqlalchemy` from `ALEMBIC_DATABASE_URL`:
 
 ```json
 {
@@ -340,7 +340,7 @@ For example, for Alembic with `clickhouse-sqlalchemy` over HTTP, when the app re
           "image": "registry.example.com/my-app:latest",
           "command": ["alembic", "upgrade", "head"],
           "env": {
-            "DATABASE_URL": "clickhouse+http://$(MIRRORD_DB_USER):$(MIRRORD_DB_PASSWORD)@$(MIRRORD_DB_HOST):8123/$(MIRRORD_DB_NAME)"
+            "ALEMBIC_DATABASE_URL": "clickhouse+http://$(MIRRORD_DB_USER):$(MIRRORD_DB_PASSWORD)@$(MIRRORD_DB_HOST):8123/$(MIRRORD_DB_NAME)"
           }
         }
       }
@@ -349,9 +349,15 @@ For example, for Alembic with `clickhouse-sqlalchemy` over HTTP, when the app re
 }
 ```
 
-`connection` must hold the native address of the source, since the operator copies over it. If your app keeps the HTTP address in another variable, the Job inherits that variable with the source's address. Set it in `migrations.env` too, or the migrations run against the source database.
+`connection` must name a variable with the native address of the source, since the operator connects to the source over it.
 
-ClickHouse has no transactions around schema changes, so a migration that fails halfway leaves its earlier statements on the branch.
+{% hint style="warning" %}
+The Job inherits a variable that `connection` doesn't name unchanged. If your migration tool reads the source's HTTP address from one, set that variable in `migrations.env`, or the migrations run against the source database.
+{% endhint %}
+
+On a ClickHouse entry of a `MirrordSplitConfig`, set `migrations` only once every developer who uses the entry has mirrord CLI `3.302.0` or later. Older CLIs refuse an entry that has it.
+
+ClickHouse doesn't roll back schema changes, so a migration that fails halfway leaves its earlier statements on the branch.
 
 ### Composing the config in CI
 
@@ -409,7 +415,7 @@ operator:
         - name: migration-registry-secret
 ```
 
-* Set the block under every engine that runs migrations (`pgBranchConfig`, `mysqlBranchConfig`, `mariadbBranchConfig`, `mssqlBranchConfig`, `cockroachdbBranchConfig`). A [profile](../db-branching.md#branch-config-profiles) is a complete `dbPod` of its own, so set it again in each profile that runs migrations.
+* Set the block under every engine that runs Flyway or Liquibase (`pgBranchConfig`, `mysqlBranchConfig`, `mariadbBranchConfig`, `mssqlBranchConfig`, `cockroachdbBranchConfig`). A [profile](../db-branching.md#branch-config-profiles) is a complete `dbPod` of its own, so set it again in each profile that runs migrations.
 * Publish the new tag before the upgrade that moves to it: an operator release that bumps an upstream tag, as `3.232.0` did for Flyway, or a new `tag`. A tag the registry lacks fails every migration on that tool with `ImagePullBackOff`.
 * Pushing a rebuilt image under the same tag does not reach nodes that already hold it under the default `imagePullPolicy: IfNotPresent`. Set `dbPod.imagePullPolicy: Always`, the only cluster-wide option, which also makes every branch database pod pull its image again on each start. Otherwise publish the rebuild under a new tag and select it per branch with `migrations.image`.
 * A rebuild runs `flyway` or `liquibase` from the `PATH`, has `/bin/sh` and `tar` to unpack the uploaded files, and carries the JDBC drivers your dialects need. Flyway reaches MySQL branches over `jdbc:mysql://`, which, without the MySQL driver, only the 2.x MariaDB driver accepts. With `bash` and `timeout`, Liquibase waits for the branch before it migrates; without them it starts at once. Run `flyway -v` or `liquibase --version` and one migration against the image before publishing it.

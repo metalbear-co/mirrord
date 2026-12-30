@@ -123,7 +123,7 @@ If neither is available, validate against `references/schema.json` in the mirror
 | `creation_timeout_secs` | all | How long to wait for the branch to become ready. Default 60. Unrecoverable pod failures (e.g. `ImagePullBackOff`, `OOMKilled`) fail immediately instead of waiting. |
 | `copy` | all except generic | How the branch is cloned. See [Copy Modes](#copy-modes). |
 | `iam_auth` | mysql, mariadb, pg, dynamodb | IAM auth for AWS RDS / GCP Cloud SQL. See [IAM Authentication](#iam-authentication). |
-| `migrations` | mysql, mariadb, pg, mssql, clickhouse (`container` flavor only) | Run schema migrations on the branch at creation. See [Schema Migrations](#schema-migrations). |
+| `migrations` | mysql, mariadb, pg, cockroachdb, mssql, clickhouse (`container` flavor only) | Run schema migrations on the branch at creation. See [Schema Migrations](#schema-migrations). |
 | `connection_settings` | pg | PostgreSQL session settings applied while reading the source (e.g. for RLS). |
 | `query_params` | pg | Query parameters on the **branch** connection the app receives (e.g. `sslmode`). See [Branch Query Parameters](#branch-query-parameters-postgresql). |
 | `additional_databases` | pg | More databases from the same source server, copied into the same branch pod alongside the branch's own database. See [Several Databases in One Branch](#several-databases-in-one-branch-postgresql). |
@@ -442,7 +442,7 @@ Customize `mysqldump` / `mariadb-dump` / `pg_dump`. Available in all copy modes.
 
 ## Schema Migrations
 
-`migrations` runs your schema migrations against the branch at creation, before it becomes ready — so the branch matches the schema your working tree expects. Supported for **MySQL, MariaDB, PostgreSQL, MSSQL**, and, with the `container` flavor only, **ClickHouse**. Requires the branch `name` to be set. Failure aborts the session (the app never starts against a half-migrated branch).
+`migrations` runs your schema migrations against the branch at creation, before it becomes ready — so the branch matches the schema your working tree expects. Supported for **MySQL, MariaDB, PostgreSQL, CockroachDB, MSSQL**, and, with the `container` flavor only, **ClickHouse**. Requires the branch `name` to be set. Failure aborts the session (the app never starts against a half-migrated branch).
 
 `flavor` selects what the Job runs: `"flyway"` for versioned SQL files run through Flyway, `"liquibase"` for Liquibase changelogs, or `"container"` to run your own image (a migration script or framework CLI baked into the image).
 
@@ -868,7 +868,7 @@ A session asks for every entry with `"*"`, or for specific ones by id, under the
 | S3 branch config error on a connection param | S3 only accepts the `bucket` param under `source`/`connection`; any other param (`host`, `port`, …) is rejected |
 | turbopuffer branch rejects a dedicated-cluster `base_url` | The operator only allows hosts on `turbopuffer.com` by default; a cluster admin must add the domain to `operator.turbopufferOptions.allowedHosts` |
 | turbopuffer branch doesn't redirect the app | `namespace` must name an env var (not a Secret without `env_var_name`) — it's the only thing the session rewrites; an app that computes its namespace at runtime can't be redirected |
-| `migrations` rejected | `name` must be set, and the engine must be MySQL/MariaDB/PostgreSQL/MSSQL, or ClickHouse with the `container` flavor |
+| `migrations` rejected | `name` must be set, and the engine must be MySQL/MariaDB/PostgreSQL/CockroachDB/MSSQL, or ClickHouse with the `container` flavor |
 | `container` migration fails re: connection variables | A `connection` via `secret`/`gcp_secret_manager`/`aws_secrets_manager` needs `env_var_name` set so the operator can redirect it into the migration Job's environment |
 | Generic branch never ready | Use an `http_get`/`exec` readiness probe; plain TCP can pass before the service is usable |
 | Branch creation slow / storage-related failure | Since operator 3.194.0 branches use per-branch PVCs by default (20Gi); an admin can tune sizes/`storageClassName` — see [Branch Storage & Resources](#branch-storage--resources) |
