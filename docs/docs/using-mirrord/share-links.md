@@ -28,7 +28,7 @@ This feature is available to users on the Team and Enterprise pricing plans. It 
 Add `--share` to `mirrord exec`:
 
 ```bash
-mirrord exec --share --target deployment/checkout -- npm run dev
+mirrord exec --share --key alice --target deployment/checkout -- npm run dev
 ```
 
 mirrord prints the link before it starts your application:
@@ -68,9 +68,9 @@ For example, this configuration shares your application and leaves the target's 
 
 ## Choosing the port
 
-By default, visitors reach the port that your application would serve in the cluster: the container port behind port `80` of the target's Service. If the Service has no port `80`, mirrord uses its first port that leads to a port the container declares. Ports in `feature.network.incoming.ignore_ports` are skipped.
+By default, the link opens the container port behind port `80` of the target's Service. If there is none, or the container doesn't declare it, the link opens the first declared port that the Service leads to. Ports in `feature.network.incoming.ignore_ports` are skipped.
 
-To share a different container port, list it in `feature.network.incoming.ports`. If your application listens on another port locally, add a `port_mapping` of `[local, remote]`. This example shares container port `8080`, which your application serves on local port `3000`:
+To share a different container port, list it in `feature.network.incoming.ports`. In `steal` mode, the port must also be in `http_filter.ports` if you set it. If your application listens on another port locally, add a `port_mapping` of `[local, remote]`. This example shares container port `8080`, which your application serves on local port `3000`:
 
 ```json
 {
@@ -94,7 +94,7 @@ To share a different container port, list it in `feature.network.incoming.ports`
 * **While it isn't listening**, for example during a restart, visitors get a `502` error page that lists the ports it does listen on.
 * **After the session ends**, visitors get a "Preview not found" page. The next session gets a new link.
 
-Your application receives the link's hostname in the `Host` header. Dev servers that reject unknown hosts, such as Vite, must be configured to allow it. The [`X-Forwarded-*` headers](../use-cases/preview-environments.md#how-it-works) are set too.
+Your application receives the link's hostname in the `Host` header. The hostname changes with every session, so if your dev server rejects unknown hosts, allow the whole share domain, for example with `server.allowedHosts: [".preview.example.com"]` in Vite.
 
 ## Access control
 
@@ -104,5 +104,7 @@ mirrord doesn't ask visitors to log in. The link contains a random suffix that m
 
 * `mirrord container`, `port-forward`, `dump`, `vpn` and `diagnose` fail when `share` is on.
 * The target can't be a label selector, a serverless workload or `targetless`.
-* [`copy_target`](copy-target.md) isn't supported. mirrord always uses it for Jobs, CronJobs and Deployments with no ready pods, so they can't be shared either.
+* The target needs a ready pod.
+* The link can't open a port that has TLS delivery configured.
+* [`copy_target`](copy-target.md) isn't supported. mirrord always uses it for Jobs and CronJobs, so they can't be shared either.
 * [Multi-cluster](multi-cluster.md) sessions can't be shared.
