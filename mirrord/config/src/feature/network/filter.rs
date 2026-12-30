@@ -1,5 +1,5 @@
 use std::{
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     num::ParseIntError,
     str::FromStr,
 };
@@ -10,7 +10,7 @@ use nom::{
     branch::alt,
     bytes::complete::{tag, take_until},
     character::complete::{alphanumeric1, digit1},
-    combinator::opt,
+    combinator::{opt, verify},
     multi::many1,
     sequence::{delimited, preceded, terminated},
 };
@@ -160,20 +160,17 @@ impl std::fmt::Display for AddressFilter {
                 f.write_str(&port.to_string())?;
             }
             AddressFilter::Socket(socket_addr) => {
-                f.write_str(&socket_addr.ip().to_string())?;
-                f.write_str(":")?;
-                f.write_str(&socket_addr.port().to_string())?;
+                write!(f, "{socket_addr}")?;
             }
             AddressFilter::Name(name, port) => {
                 f.write_str(name)?;
                 f.write_str(":")?;
                 f.write_str(&port.to_string())?;
             }
-            AddressFilter::Subnet(ip_net, port) => {
-                f.write_str(&ip_net.to_string())?;
-                f.write_str(":")?;
-                f.write_str(&port.to_string())?;
-            }
+            AddressFilter::Subnet(ip_net, port) => match ip_net.addr() {
+                IpAddr::V4(addr) => write!(f, "{addr}/{}:{port}", ip_net.prefix_len())?,
+                IpAddr::V6(addr) => write!(f, "[{addr}]/{}:{port}", ip_net.prefix_len())?,
+            },
         }
         Ok(())
     }
@@ -312,11 +309,18 @@ fn protocol(input: &str) -> IResult<&str, &str> {
 fn address(input: &str) -> IResult<&str, Option<String>> {
     let ipv6 = many1(alt((alphanumeric1, tag(":"))));
     let ipv6_host = delimited(tag("["), ipv6, tag("]"));
+    // IPv4-mapped addresses are printed with dots, as in `::ffff:127.0.0.1`. Unlike the text of
+    // `ipv6_host`, text with dots has to be a valid IPv6 address.
+    let dotted_ipv6 = many1(alt((alphanumeric1, tag(":"), tag("."))));
+    let dotted_ipv6_host = verify(
+        delimited(tag("["), dotted_ipv6, tag("]")),
+        |address: &Vec<&str>| address.concat().parse::<Ipv6Addr>().is_ok(),
+    );
 
     let host_char = alt((alphanumeric1, tag("-"), tag("_"), tag(".")));
     let dotted_address = many1(host_char);
 
-    let (rest, address) = opt(alt((dotted_address, ipv6_host)))(input)?;
+    let (rest, address) = opt(alt((dotted_address, ipv6_host, dotted_ipv6_host)))(input)?;
 
     let address = address.map(|addr| addr.concat());
 
@@ -545,5 +549,31 @@ mod tests {
             filter.matches_socket_address(&address, Some(&hostname)),
             expected
         );
+    }
+
+    #[rstest]
+    #[case("[127.0.0.1]:80")]
+    #[case("[::ffff:999.0.0.1]:80")]
+    #[case("[example.com]:80")]
+    fn dots_in_brackets_need_a_valid_ipv6_address(#[case] input: &str) {
+        AddressFilter::from_str(input).unwrap_err();
+    }
+
+    #[rstest]
+    #[case("127.0.0.1:80")]
+    #[case("10.0.0.0/8:80")]
+    #[case("[::1]:80")]
+    #[case("[2001:db8::1]:0")]
+    #[case("[::ffff:127.0.0.1]:80")]
+    #[case("[fe80::]/64:80")]
+    #[case("[::ffff:10.0.0.0]/104:80")]
+    #[case("example.com:80")]
+    #[case(":80")]
+    fn address_filter_display_parses_back(#[case] input: &str) {
+        let filter = AddressFilter::from_str(input).unwrap();
+        let displayed = filter.to_string();
+
+        assert_eq!(displayed, input);
+        assert_eq!(AddressFilter::from_str(&displayed).unwrap(), filter);
     }
 }
