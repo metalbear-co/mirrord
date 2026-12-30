@@ -89,7 +89,8 @@ pub enum QueueGateAck {
     /// Without it in the first exchange, the companion has to take the application for one that
     /// reads the queues of its task definition: a `start` written just as the bootstrap gave up
     /// stays unread. In a further exchange it says that the application before has ended and one
-    /// with the new addresses runs. Without it there, nobody knows which of the two runs.
+    /// with the new addresses runs. Without it there, the companion can't
+    /// tell which of the two runs.
     Applied,
     /// The bootstrap stays with the application, and takes further exchanges on this connection.
     Restarts,

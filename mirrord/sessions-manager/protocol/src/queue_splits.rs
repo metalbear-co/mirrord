@@ -57,8 +57,8 @@ pub const SPLIT_QUEUES_WHEN_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_WHEN";
 pub const SPLIT_QUEUES_RESTART_ENV: &str = "MIRRORD_REMOTE_SPLIT_QUEUES_RESTART";
 
 /// How long an application that is restarted in place has between the signal to stop and being
-/// killed. It is the time that ECS gives a container by default. A longer `stopTimeout` of the
-/// task definition doesn't change it, since nothing inside a container can read that value.
+/// killed. It is the time that ECS gives a container by default. The `stopTimeout` of the task
+/// definition doesn't change it, since ECS doesn't tell the container that value.
 pub const APP_STOP_GRACE: Duration = Duration::from_secs(30);
 
 /// How often the sessions-manager pings the peer of a queue splitting WebSocket.

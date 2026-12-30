@@ -306,7 +306,8 @@ impl QueueGate {
     }
 
     /// Starts the application with `addresses`, which [`usable`] returned for `queues`, after it
-    /// stopped the one that runs. Returns whether an application runs with them.
+    /// stopped the one that runs. Returns whether the bootstrap
+    /// confirmed that an application runs with them.
     async fn start(&mut self, queues: &[AppQueue], addresses: &BTreeMap<String, String>) -> bool {
         let mut lines = queues
             .iter()
