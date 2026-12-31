@@ -917,7 +917,18 @@ impl MirrordCi {
 
     /// Keeps each new CI runner that uses `mirrord exec` without a CI API key from taking a seat.
     pub(super) fn detect(config: &CiConfig) -> CiResult<Option<Self>> {
-        if cfg!(target_os = "windows") || config.auto_detect.not() || ci_info::is_ci().not() {
+        // People set `CI=false` on their own machine, for example for build tools that treat warnings
+        // as errors in CI, but `ci_info` counts any value of `CI`. A provider that it recognizes by
+        // its own variables is a CI runner whatever `CI` says.
+        let ci_is_false = env::var("CI").is_ok_and(|value| {
+            ["", "0", "false"]
+                .iter()
+                .any(|no| value.eq_ignore_ascii_case(no))
+        });
+        let CiInfo { ci, vendor, .. } = ci_info::get();
+        let is_ci_runner = ci && (vendor.is_some() || ci_is_false.not());
+
+        if cfg!(target_os = "windows") || config.auto_detect.not() || is_ci_runner.not() {
             return Ok(None);
         }
 

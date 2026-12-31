@@ -25,7 +25,8 @@ pub struct CiConfig {
     ///
     /// Whether `mirrord exec` starts a mirrord CI session, like `mirrord ci start --foreground`,
     /// when it detects that it runs on a CI runner. It detects CI runners from their environment
-    /// variables, such as `CI` and `GITHUB_ACTIONS`.
+    /// variables, such as `CI` and `GITHUB_ACTIONS`. If `CI` is empty, `0`, or `false`, only the
+    /// variables of a specific CI provider count, such as `GITHUB_ACTIONS`.
     ///
     /// Set this to `false` to run `mirrord exec` as an ordinary session on a CI runner. With the
     /// mirrord operator, an ordinary session can take a seat.

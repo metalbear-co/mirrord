@@ -114,7 +114,7 @@ When running with the --foreground argument, application logs are streamed to th
 
 ## Running mirrord exec on a CI runner
 
-From mirrord `3.302.0`, `mirrord exec` on a Linux or macOS CI runner starts a mirrord CI session, like `mirrord ci start --foreground`. So do the services that `mirrord up` runs with `mirrord exec`. mirrord detects a CI runner from its environment variables, such as `CI` and `GITHUB_ACTIONS`.
+From mirrord `3.302.0`, `mirrord exec` on a Linux or macOS CI runner starts a mirrord CI session, like `mirrord ci start --foreground`. So do the services that `mirrord up` runs with `mirrord exec`. mirrord detects a CI runner from its environment variables, such as `CI` and `GITHUB_ACTIONS`. If `CI` is empty, `0`, or `false`, only the variables of a specific CI provider count, such as `GITHUB_ACTIONS`.
 
 When the mirrord Operator is installed in the cluster:
 

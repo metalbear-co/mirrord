@@ -582,6 +582,22 @@ const CONFIG_OPTED_OUT: &str = "[ci]\nauto_detect = false\n";
     ExecOutcome::OrdinarySession
 )]
 #[case::no_runner(Operator::Keyless, NO_RUNNER, "", false, ExecOutcome::OrdinarySession)]
+#[case::ci_false(Operator::Keyless, &[("CI", "false")], "", false, ExecOutcome::OrdinarySession)]
+#[case::ci_zero(Operator::Keyless, &[("CI", "0")], "", false, ExecOutcome::OrdinarySession)]
+#[case::ci_empty_with_generic_variable(
+    Operator::Keyless,
+    &[("CI", ""), ("BUILD_NUMBER", "1")],
+    "",
+    false,
+    ExecOutcome::OrdinarySession
+)]
+#[case::ci_false_with_provider(
+    Operator::Keyless,
+    &[("CI", "false"), ("GITHUB_ACTIONS", "true")],
+    "",
+    false,
+    ExecOutcome::CiSession
+)]
 #[tokio::test]
 async fn exec_starts_ci_session_on_ci_runner(
     #[case] operator: Operator,
