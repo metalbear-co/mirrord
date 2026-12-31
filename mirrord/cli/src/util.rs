@@ -129,6 +129,10 @@ pub(crate) async fn resolve_layer_config(
 
 /// Sets `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` (in any case) to an empty string.
 pub(crate) fn remove_proxy_env() {
+    // The telemetry thread reads the environment.
+    #[cfg(not(target_os = "windows"))]
+    crate::command_telemetry::wait_for_sender_detach();
+
     for (key, _val) in std::env::vars() {
         let lower_key = key.to_lowercase();
         if matches!(
@@ -156,6 +160,8 @@ pub(crate) fn maybe_enable_santa_mode() {
     }
 
     let present = which("santactl").is_ok();
+    // The telemetry thread reads the environment.
+    crate::command_telemetry::wait_for_sender_detach();
     unsafe {
         env::set_var(MIRRORD_SANTA_MODE_ENV, present.to_string());
     }
