@@ -1,0 +1,8 @@
+*
+!Cargo.toml
+!Cargo.lock
+!backend/
+!backend/**
+
+backend/target
+backend/target/**
