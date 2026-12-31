@@ -841,6 +841,8 @@ services:
   api:
     target:
       path: deployment/api
+    run:
+      command: ["node", "server.js"]
     config_patch:
       feature:
         preview:
@@ -848,6 +850,8 @@ services:
   web:
     target:
       path: deployment/web
+    run:
+      command: ["npm", "start"]
     config_patch:
       feature:
         preview:
@@ -856,7 +860,8 @@ services:
             values: ["./web/values-qa.yaml"]
 ```
 
-Each service's preview is then built from its own files, with the same checks as
+`run` is required in `mirrord-up.yaml` even though `mirrord preview up` ignores it. Each
+service's preview is then built from its own files, with the same checks as
 `mirrord preview start`. A service without either setting gets a copy of its target's live
 spec. Relative paths are read from the directory `mirrord preview up` runs in, not from the
 directory of the `mirrord-up.yaml`.
