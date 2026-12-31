@@ -1,0 +1,1 @@
+On Windows, mirrord no longer files a crash report when an app under mirrord ends one of its own child processes, such as Python's `multiprocessing.Pool.terminate()` ending its workers, so no crash dialog stays open after the app exits.

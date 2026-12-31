@@ -3,6 +3,9 @@
 //! This module provides hooks for intercepting Windows process creation
 //! and injecting the mirrord layer DLL into child processes for transparent
 //! system call interception.
+//!
+//! It also hooks `TerminateProcess` when crash reporting is on, so the crash monitor knows which
+//! deaths this process caused (see `terminate_process_detour`).
 
 use std::sync::OnceLock;
 
@@ -21,10 +24,11 @@ use mirrord_layer_lib::{
         injection::{InjectionMethod, MIRRORD_INJECTION_METHOD_ENV},
     },
 };
+use mirrord_utils_win::diagnostics::monitor::TerminationMark;
 use winapi::{
     ctypes::c_void,
     shared::{
-        minwindef::{BOOL, DWORD, FALSE, HMODULE, LPVOID, TRUE},
+        minwindef::{BOOL, DWORD, FALSE, HMODULE, LPVOID, TRUE, UINT},
         ntdef::{HANDLE, LPCWSTR, LPWSTR},
         winerror::ERROR_DLL_INIT_FAILED,
     },
@@ -32,7 +36,7 @@ use winapi::{
         errhandlingapi::SetLastError,
         minwinbase::LPSECURITY_ATTRIBUTES,
         processthreadsapi::{
-            LPPROCESS_INFORMATION, LPSTARTUPINFOW, PROCESS_INFORMATION, STARTUPINFOW,
+            GetProcessId, LPPROCESS_INFORMATION, LPSTARTUPINFOW, PROCESS_INFORMATION, STARTUPINFOW,
         },
         winnt::PHANDLE,
     },
@@ -423,6 +427,69 @@ unsafe extern "system" fn getprocaddress_detour(
     }
 
     original_result
+}
+
+/// The `TerminateProcess` signature.
+type TerminateProcessType = unsafe extern "system" fn(HANDLE, UINT) -> BOOL;
+static TERMINATE_PROCESS_ORIGINAL: OnceLock<&TerminateProcessType> = OnceLock::new();
+
+/// Detour for `TerminateProcess`: tells the crash monitor that this process is ending another one
+/// on purpose, so its death isn't reported as a kill from outside.
+///
+/// A terminated process runs no `DLL_PROCESS_DETACH`, so its layer can't say it closed. Parents end
+/// their children this way as a matter of course: `multiprocessing.Pool.terminate()` ends every
+/// worker like this. The mark goes on just before the real call, since the monitor reads it as soon as the
+/// process dies, and comes off if the call fails.
+///
+/// A process ending itself isn't marked, so the layer's own failure exit is still reported. Neither
+/// is a process whose handle has no query right: its pid can't be read, so it falls back to a
+/// report.
+#[mirrord_layer_macro::internal_bypass(TERMINATE_PROCESS_ORIGINAL)]
+unsafe extern "system" fn terminate_process_detour(process: HANDLE, exit_code: UINT) -> BOOL {
+    // Set when the hook is created, before any hook is enabled.
+    let original = TERMINATE_PROCESS_ORIGINAL.get().unwrap();
+
+    // `0` when the handle has no query right, and this process's own pid for `GetCurrentProcess()`.
+    let target_pid = unsafe { GetProcessId(process) };
+    let mark = (target_pid != 0 && target_pid != std::process::id())
+        .then(|| TerminationMark::set(target_pid))
+        .flatten();
+
+    let terminated = unsafe { original(process, exit_code) };
+
+    // The caller reads why a failed call failed, so nothing after it may change the last error.
+    let _last_error = LastErrorGuard::save();
+    tracing::debug!(
+        target_pid,
+        exit_code = format!("{exit_code:#010x}"),
+        marked = mark.is_some(),
+        terminated = terminated != FALSE,
+        "TerminateProcess",
+    );
+    if terminated == FALSE
+        && let Some(mark) = mark
+    {
+        mark.withdraw();
+    }
+
+    terminated
+}
+
+/// Installs the `TerminateProcess` hook, which only the crash monitor needs.
+///
+/// # Arguments
+///
+/// * `guard` - the detour guard the hook is registered with.
+pub fn initialize_termination_hook(guard: &mut DetourGuard<'static>) -> LayerResult<()> {
+    apply_hook!(
+        guard,
+        "kernelbase",
+        "TerminateProcess",
+        terminate_process_detour,
+        TerminateProcessType,
+        TERMINATE_PROCESS_ORIGINAL
+    )?;
+    Ok(())
 }
 
 /// Initialize process creation hooks.

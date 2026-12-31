@@ -163,6 +163,7 @@ const HOOKED_FUNCTIONS: &[(&str, &str)] = &[
     ("kernel32", "LoadLibraryW"),
     ("kernel32", "GetProcAddress"),
     ("kernelbase", "SetUnhandledExceptionFilter"),
+    ("kernelbase", "TerminateProcess"),
     ("ntdll", "NtCreateFile"),
     ("ntdll", "NtReadFile"),
     ("ntdll", "NtWriteFile"),
