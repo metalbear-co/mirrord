@@ -117,7 +117,7 @@ Raw rows, oldest first, one object per session:
 }
 ```
 
-`kind` is `exec` for an engineer's session, `ci` for `mirrord ci start`, `preview` for a preview environment. Preview rows have no target, so with identity sharing on their `target` object is present with every field `null`. A `ci` row can carry a target.
+`kind` is `exec` for an engineer's session, `ci` for a [mirrord CI session](../../use-cases/mirrord-for-ci.md), `preview` for a preview environment. Preview rows have no target, so with identity sharing on their `target` object is present with every field `null`. A `ci` row can carry a target.
 
 `user` is not on every row. A session recorded without one, a preview environment being the usual case, omits the whole object rather than sending it empty, so reach for `.user.id` defensively.
 

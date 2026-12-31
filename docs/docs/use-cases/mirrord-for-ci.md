@@ -38,7 +38,7 @@ It's recommended that you create a Kubernetes [service account](https://kubernet
 ## Using mirrord for CI on the Enterprise tier
 
 {% hint style="info" %}
-This section only applies to Enterprise plan users. If you're using the open-source version of mirrord, skip ahead to [Starting a mirrord CI session](#starting-a-mirrord-ci-session).
+This section only applies to Enterprise plan users. If you're using the open-source version of mirrord, or the Free or Team plan, skip ahead to [Starting a mirrord CI session](#starting-a-mirrord-ci-session).
 {% endhint %}
 
 When the mirrord Operator is installed in the cluster, `mirrord ci` commands require a CI API key. Generating the key requires an Enterprise plan.
@@ -111,6 +111,31 @@ mirrord ci start --config-file mirrord.json npm run
 {% hint style="info" %}
 When running with the --foreground argument, application logs are streamed to the foreground process’s `stdout` and `stderr` unless `ci.output_dir` is configured.
 {% endhint %}
+
+## Running mirrord exec on a CI runner
+
+From mirrord `3.302.0`, `mirrord exec` on a Linux or macOS CI runner starts a mirrord CI session, like `mirrord ci start --foreground`. So do the services that `mirrord up` runs with `mirrord exec`. mirrord detects a CI runner from its environment variables, such as `CI` and `GITHUB_ACTIONS`. If `CI` is empty, `0`, or `false`, only the variables of a specific CI provider count, such as `GITHUB_ACTIONS`.
+
+When the mirrord Operator is installed in the cluster:
+
+* On the Enterprise plan, `mirrord exec` fails unless `MIRRORD_CI_API_KEY` is set. See [Using mirrord for CI on the Enterprise tier](#using-mirrord-for-ci-on-the-enterprise-tier).
+* On the Free and Team plans, no key is needed. If mirrord says that the operator is too old, upgrade it. On the Team plan, the session connects to only one ready pod of the target in each cluster, unlike an ordinary session, and it counts towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
+
+If `ci.output_dir` is configured, `mirrord exec` on a CI runner writes your application's `stdout` and `stderr` to that directory. mirrord then exits with `0`, even if your application fails.
+
+To start an ordinary session instead, which can take up a seat, set the environment variable `MIRRORD_CI_AUTO_DETECT=false`. For `mirrord up`, this applies to every service. You can also set `ci.auto_detect` in your config file, but mirrord versions older than `3.302.0` reject a file with this option:
+
+```json
+{
+  "ci": {
+    "auto_detect": false
+  }
+}
+```
+
+This option has no effect when `MIRRORD_CI_API_KEY` is set, because `mirrord exec` then always starts a mirrord CI session.
+
+Windows has no mirrord CI sessions. There, `mirrord exec` on a CI runner starts an ordinary session, and fails if `MIRRORD_CI_API_KEY` is set.
 
 ## Stopping a mirrord CI session
 

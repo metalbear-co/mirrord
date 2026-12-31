@@ -53,7 +53,7 @@ These problems can occur on all platforms. Each platform page adds the problems 
 |---|---|
 | mirrord prints nothing, and the command does not end. | The sandbox command has no terminal. Set `MIRRORD_PROGRESS_MODE=simple`. |
 | `mirrord: not found`, or the binary does not start, on an Alpine image. | The image uses musl. Use an image with glibc, such as Debian. |
-| `` `MIRRORD_CI_API_KEY` is required `` or the key does not decode. | The variable is not set, or it holds a placeholder, such as the value of a platform secret. Give the real key as an environment variable. |
+| `` `MIRRORD_CI_API_KEY` is required `` or `` `MIRRORD_CI_API_KEY` does not contain a valid mirrord CI API key ``. | The variable is not set, or it holds a placeholder, such as the value of a platform secret. Give the real key as an environment variable. |
 | `... is forbidden: User "system:serviceaccount:..." cannot ...` | The agent identity does not have the permission. Bind it to `mirrord-operator-ci`, and give it `get` on the target deployment and `list` on pods. |
 | A timeout when mirrord connects to the Kubernetes API. | The platform or the cluster blocks the connection. Allow the API server in the egress settings of the sandbox, and allow the platform in the authorized networks of the cluster. |
 | `executable "gke-gcloud-auth-plugin" not found` or a similar error. | The kubeconfig uses an auth plugin that is not in the image. Use a kubeconfig with a service account token. |

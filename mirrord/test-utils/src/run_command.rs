@@ -144,6 +144,9 @@ pub async fn run_mirrord(
     let mut server = resolve_tokio_command(&path);
     server
         .args(&args)
+        // The tests also run on CI runners, where `mirrord exec` would otherwise start a mirrord
+        // CI session rather than the ordinary session that they test.
+        .env("MIRRORD_CI_AUTO_DETECT", "false")
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

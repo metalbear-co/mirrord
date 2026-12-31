@@ -187,7 +187,7 @@ pub(super) enum Commands {
         #[arg(long, default_value_t = 0)]
         port: u16,
 
-        /// Directory of the CI session that `mirrord ci start` starts this internal proxy for.
+        /// Directory of the mirrord CI session that this internal proxy is started for.
         ///
         /// With it, the intproxy records its pid in that session's state, so that
         /// `mirrord ci stop` can find it, and handles the `SIGTERM` that `mirrord ci stop` sends it

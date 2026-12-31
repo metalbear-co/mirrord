@@ -19,7 +19,7 @@ use ci_info::types::CiInfo;
 use drain::Watch;
 use fs4::tokio::AsyncFileExt;
 use mirrord_analytics::NullReporter;
-use mirrord_auth::credentials::CiApiKey;
+use mirrord_auth::{credentials::CiApiKey, error::ApiKeyError};
 #[cfg(not(target_os = "windows"))]
 use mirrord_command::resolve_tokio_command;
 use mirrord_config::{
@@ -53,7 +53,7 @@ pub(crate) mod error;
 pub(super) mod start;
 pub(crate) mod stop;
 
-/// Optional CI credentials for operator-backed `mirrord ci start` and `mirrord ci container`.
+/// Optional CI credentials for operator-backed mirrord CI sessions.
 ///
 /// Supporting Free or Teams operators accept automatic ordinary credentials when this is unset.
 /// CI retains the license tier's features. For Free and Teams CI, the operator limits each
@@ -71,9 +71,13 @@ type CiResult<T> = Result<T, crate::ci::error::CiError>;
 /// Try to load and decode the [`MIRRORD_CI_API_KEY`] env var.
 pub(crate) fn ci_api_key_available() -> CiResult<Option<CiApiKey>> {
     match std::env::var(MIRRORD_CI_API_KEY) {
-        Ok(api_key) => Ok(Some(CiApiKey::decode(&api_key)?)),
+        Ok(api_key) => CiApiKey::decode(&api_key)
+            .map(Some)
+            .map_err(CiError::InvalidCiApiKey),
         Err(env::VarError::NotPresent) => Ok(None),
-        Err(fail @ env::VarError::NotUnicode(..)) => Err(CiError::EnvVar(MIRRORD_CI_API_KEY, fail)),
+        Err(env::VarError::NotUnicode(..)) => {
+            Err(CiError::InvalidCiApiKey(ApiKeyError::NotUnicode))
+        }
     }
 }
 
@@ -243,9 +247,8 @@ impl MirrordCiStore {
     const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
     /// How long the processes of a session wait for another process to release the session's
-    /// lock before they fail with [`CiError::SessionLocked`]. These processes are the CLI of
-    /// `mirrord ci start` or `mirrord ci container`, and the intproxy that `mirrord ci start`
-    /// starts.
+    /// lock before they fail with [`CiError::SessionLocked`]. These processes are the CLI that
+    /// starts the session, and the intproxy that it starts.
     ///
     /// The processes of one session hold the lock for only a few milliseconds each, so this is
     /// generous for them. The long holder is `mirrord ci stop`. It stops every session on the
@@ -567,7 +570,8 @@ fn spawn_background_user_command(command: &mut Command) -> io::Result<Child> {
     command.spawn()
 }
 
-/// Retains explicit CI metadata independently of the optional [`CiApiKey`].
+/// A mirrord CI session, which the user asked for or which `mirrord exec` started on a CI runner
+/// ([`Self::detect`]). The [`CiApiKey`] is optional.
 ///
 /// Operator-backed sessions use automatic ordinary credentials when the key is absent and the
 /// operator advertises keyless CI for Free or Teams. CI retains the license tier's features; the
@@ -584,13 +588,14 @@ pub(super) struct MirrordCi {
     ci_api_key: Option<CiApiKey>,
 
     /// Directory of this CI session under [`MirrordCiStore::sessions_dir`], picked by
-    /// [`MirrordCi::new`]. `mirrord ci start` passes it to its intproxy in `--mirrord-for-ci`, so
+    /// [`MirrordCi::new`]. The CLI passes it to the session's intproxy in `--mirrord-for-ci`, so
     /// that both processes use the same directory even if their environments differ.
     session_dir: PathBuf,
 
     /// Arguments for the mirrord for CI operations that involve starting something:
     /// - `mirrord ci start`
     /// - `mirrord ci container`
+    /// - `mirrord exec` on a detected CI runner
     ci_common_args: CiCommonArgs,
 }
 
@@ -675,7 +680,7 @@ impl MirrordCi {
         self.ci_api_key.as_ref()
     }
 
-    /// Directory of this session, which `mirrord ci start` passes to its intproxy in
+    /// Directory of this session, which the CLI passes to the session's intproxy in
     /// `--mirrord-for-ci`, so that the intproxy records its pid in this session's state.
     pub(super) fn session_dir(&self) -> &Path {
         &self.session_dir
@@ -910,6 +915,31 @@ impl MirrordCi {
         })
     }
 
+    /// Keeps each new CI runner that uses `mirrord exec` without a CI API key from taking a seat.
+    pub(super) fn detect(config: &CiConfig) -> CiResult<Option<Self>> {
+        // People set `CI=false` on their own machine, for example for build tools that treat warnings
+        // as errors in CI, but `ci_info` counts any value of `CI`. A provider that it recognizes by
+        // its own variables is a CI runner whatever `CI` says.
+        let ci_is_false = env::var("CI").is_ok_and(|value| {
+            ["", "0", "false"]
+                .iter()
+                .any(|no| value.eq_ignore_ascii_case(no))
+        });
+        let CiInfo { ci, vendor, .. } = ci_info::get();
+        let is_ci_runner = ci && (vendor.is_some() || ci_is_false.not());
+
+        if cfg!(target_os = "windows") || config.auto_detect.not() || is_ci_runner.not() {
+            return Ok(None);
+        }
+
+        let ci_common_args = CiCommonArgs {
+            foreground: true,
+            ..Default::default()
+        };
+
+        Self::new(ci_common_args).map(Some)
+    }
+
     /// Converts a [`CiInfo`] into a [`SessionCiInfo`] used by the operator.
     pub(super) fn info(&self) -> SessionCiInfo {
         let CiInfo { name, .. } = ci_info::get();
@@ -933,7 +963,7 @@ impl MirrordCi {
         self.ci_common_args.foreground
     }
 
-    /// Whether `mirrord ci start` runs the program as a child instead of replacing itself with it
+    /// Whether this session runs the program as a child instead of replacing the CLI with it
     /// (`execve`): it runs in the background, or the program's output goes to files.
     pub(super) fn spawns_the_program(&self, config: &CiConfig) -> bool {
         self.is_foreground().not() || config.output_dir.is_some()

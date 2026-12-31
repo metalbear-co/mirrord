@@ -26,20 +26,16 @@ pub(crate) enum CiError {
         source: io::Error,
     },
 
-    #[error(transparent)]
-    CiApiKey(#[from] ApiKeyError),
-
-    #[error("The environment variable {0} contains an invalid character!")]
+    #[error("`MIRRORD_CI_API_KEY` does not contain a valid mirrord CI API key.")]
     #[diagnostic(help(
-        "`mirrord ci start` and `mirrord ci container` use `{0}` for CI credentials; \
-         it is optional with supporting Free or Teams operators. CI retains the license tier's \
-         features, including with a supplied key. For Free and Teams CI, the operator caps each \
-         target-routing loader at one ready pod per participating cluster. Terminating pods may \
-         drain while replacements attach. Enterprise and legacy installations require a key from \
-         `mirrord ci api-key`. Without the operator, leave it unset. \
-         Local `mirrord ci stop` requires no API key."
+        "mirrord uses the key in this variable to sign in to the operator, but it could not decode \
+         the value. The value may be empty, because the secret is missing in your CI or not \
+         available to this job, or it may be cut off, a placeholder, or another kind of key. Check \
+         the secret in your CI first. If you have no key, generate one with `mirrord ci api-key` \
+         and set it as `MIRRORD_CI_API_KEY` on the Enterprise plan, or unset the variable on the \
+         Free and Team plans, which need no key."
     ))]
-    EnvVar(&'static str, std::env::VarError),
+    InvalidCiApiKey(#[source] ApiKeyError),
 
     #[cfg_attr(windows, allow(unused))]
     #[error("Failed to execute binary `{0}` with args {1:?}")]
@@ -72,19 +68,27 @@ pub(crate) enum CiError {
         failures: Vec<(StopTarget, CiError)>,
     },
 
-    #[error(
-        "`MIRRORD_CI_API_KEY` is required for operator-backed `mirrord ci start` and `mirrord ci container` when the operator does not advertise keyless CI."
-    )]
+    #[error("`MIRRORD_CI_API_KEY` is required to start a mirrord CI session, and it is not set.")]
     #[diagnostic(help(
-        "Supporting Free or Teams operators advertise keyless CI and use automatic ordinary \
-         credentials without a CI key. CI retains the license tier's features, including with a \
-         supplied key. For Free and Teams CI, the operator caps each target-routing loader at one \
-         ready pod per participating cluster. Terminating pods may drain while replacements \
-         attach. Enterprise and legacy installations require this environment variable to contain \
-         a key from `mirrord ci api-key`. \
-         Without the operator, no CI API key is required. Local `mirrord ci stop` requires no API key."
+        "`mirrord ci start`, `mirrord ci container`, and `mirrord exec` on a CI runner start a \
+         mirrord CI session. On the Enterprise plan, the operator identifies these sessions by a \
+         CI API key, so that each CI runner doesn't register as a new user and take up a seat. \
+         Generate a key with `mirrord ci api-key`, and set it as `MIRRORD_CI_API_KEY` in your CI."
     ))]
     MissingCiApiKey,
+
+    #[error(
+        "mirrord operator {operator_version} is too old to start a mirrord CI session without a CI \
+         API key."
+    )]
+    #[diagnostic(help(
+        "`mirrord ci start`, `mirrord ci container`, and `mirrord exec` on a CI runner start a \
+         mirrord CI session. Newer operators can start such a session without a key on the Free \
+         and Team plans, so upgrade the operator if you are on one of them. The Enterprise plan \
+         always requires a key: generate one with `mirrord ci api-key`, and set it as \
+         `MIRRORD_CI_API_KEY` in your CI."
+    ))]
+    OperatorTooOldForKeylessCi { operator_version: String },
 
     #[cfg(not(target_os = "windows"))]
     #[error("`mirrord ci` failed to execute command with `{0}`!")]
@@ -111,33 +115,5 @@ impl CiError {
             path,
             source,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_ci_api_key_guides_start_and_container() {
-        let error = CiError::MissingCiApiKey;
-        let message = error.to_string();
-        assert!(message.contains("operator-backed"));
-        assert!(message.contains("mirrord ci start"));
-        assert!(message.contains("mirrord ci container"));
-        assert!(message.contains("does not advertise keyless CI"));
-
-        let help = error.help().unwrap().to_string();
-        assert!(help.contains("mirrord ci api-key"));
-        assert!(help.contains("Supporting Free or Teams operators"));
-        assert!(help.contains("advertise keyless CI"));
-        assert!(help.contains("CI retains the license tier's features"));
-        assert!(
-            help.contains("each target-routing loader at one ready pod per participating cluster")
-        );
-        assert!(help.contains("Terminating pods may drain while replacements attach"));
-        assert!(help.contains("including with a supplied key"));
-        assert!(help.contains("Without the operator, no CI API key is required"));
-        assert!(help.contains("mirrord ci stop` requires no API key"));
     }
 }
