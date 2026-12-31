@@ -9,6 +9,7 @@
 
 use std::{
     collections::{HashMap, hash_map::Entry},
+    fmt,
     fs::{File, OpenOptions},
     io::{self, Write},
     net::{TcpListener, TcpStream},
@@ -29,7 +30,6 @@ use winapi::{
     },
     um::{
         debugapi::CheckRemoteDebuggerPresent,
-        fileapi::{CREATE_ALWAYS, CreateFileW},
         handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
         memoryapi::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile},
         minwinbase::STILL_ACTIVE,
@@ -37,8 +37,8 @@ use winapi::{
         synchapi::{CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject},
         winbase::{INFINITE, WAIT_OBJECT_0},
         winnt::{
-            FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, GENERIC_WRITE, PAGE_READWRITE,
-            PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, SYNCHRONIZE,
+            FILE_SHARE_READ, PAGE_READWRITE, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+            SYNCHRONIZE,
         },
     },
 };
@@ -71,9 +71,9 @@ use super::{
     is_log_name, read_reason, read_registration,
 };
 use crate::diagnostics::{
-    dump,
+    dump::{self, DumpError},
     handle::OwnedHandle,
-    report::{self, CrashReport, Incident, Outcome, ProcessNode, SessionLog},
+    report::{self, CrashReport, Dump, Incident, Outcome, ProcessNode, SessionLog},
 };
 
 /// The monitor's output policy: where artifacts go and what dumps to capture.
@@ -710,7 +710,7 @@ fn write_init_incident(
         },
         Findings {
             outcome,
-            dump: None,
+            dump: Dump::NotTaken,
             modules,
         },
         claim.show_dialog,
@@ -764,6 +764,12 @@ fn prepare(registration: &Registration) -> Option<PidWatch> {
             tracing::warn!(pid, "crash monitor: OpenProcess failed");
             return None;
         };
+        // Said now, with no crash yet, so a default run shows it. A security product can strip a
+        // right from the handle and still let the open succeed.
+        let access = HandleAccess::of(&process);
+        if !access.can_read_memory() {
+            tracing::warn!(pid, %access, "crash monitor: a crash dump of this process will fail");
+        }
 
         // Note a debugger now, while the process is alive. A later debugger "stop" terminates it
         // with no clean shutdown; this lets the death-detector tell that intentional stop apart
@@ -958,8 +964,8 @@ fn record_incident(session: &Session, subject: &IncidentSubject<'_>) -> (Snapsho
 struct Findings<'a> {
     /// How the process ended.
     outcome: Outcome,
-    /// The minidump path, when one was produced.
-    dump: Option<&'a Path>,
+    /// The minidump: written, failed, or not taken.
+    dump: Dump<'a>,
     /// The process's module inventory, when enumerated.
     modules: Option<&'a str>,
 }
@@ -1131,7 +1137,7 @@ impl PidWatch {
                             &subject,
                             Findings {
                                 outcome: Outcome::Terminated { exit_code },
-                                dump: None,
+                                dump: Dump::NotTaken,
                                 modules: None,
                             },
                             show_dialog,
@@ -1181,7 +1187,7 @@ impl PidWatch {
                     }
                 } else {
                     // The minidump is always captured; full-memory is the only gated part of it.
-                    let dump = self.dump(&session.config);
+                    let dump = self.dump(&session.config).map_err(|error| error.to_string());
                     let claim = (!reported).then(|| record_incident(&session, &subject));
                     unsafe { SetEvent(self.done_event.as_ptr() as HANDLE) };
                     if let Some((snapshot, show_dialog)) = claim {
@@ -1191,7 +1197,10 @@ impl PidWatch {
                             &subject,
                             Findings {
                                 outcome: Outcome::Crashed,
-                                dump: dump.as_deref(),
+                                dump: match &dump {
+                                    Ok(path) => Dump::Written(path),
+                                    Err(reason) => Dump::Failed { reason },
+                                },
                                 modules: modules.as_deref(),
                             },
                             show_dialog,
@@ -1222,50 +1231,132 @@ impl PidWatch {
     ///
     /// # Returns
     ///
-    /// The dump path when the dump succeeded.
-    fn dump(&self, config: &MonitorConfig) -> Option<PathBuf> {
+    /// The dump path, or why there is none.
+    fn dump(&self, config: &MonitorConfig) -> Result<PathBuf, DumpFailure> {
         let info = unsafe { *(self.view.as_ptr() as *const CrashInfo) };
-
         let path = config.dump_directory.join(format!("{}.dmp", self.stem));
-        let wide = string_to_u16_buffer(path.to_string_lossy());
-
-        let file = unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ,
-                std::ptr::null_mut(),
-                CREATE_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                std::ptr::null_mut(),
-            )
-        };
-        if file == INVALID_HANDLE_VALUE {
-            tracing::warn!(pid = self.pid, "crash monitor: failed to open dump file");
-            return None;
-        }
-
-        let mut exception = MINIDUMP_EXCEPTION_INFORMATION {
+        let exception = MINIDUMP_EXCEPTION_INFORMATION {
             ThreadId: info.thread_id,
             ExceptionPointers: info.exception_pointers as *mut _,
             // The pointers live in the crashed process.
             ClientPointers: 1,
         };
-        let ok = dump::write_dump(
-            self.process.as_ptr() as RawHandle,
+
+        let written = write_minidump(
+            &self.process,
             self.pid,
-            file as RawHandle,
-            Some(&mut exception),
+            exception,
+            &path,
             config.full_memory,
         );
-        unsafe { CloseHandle(file) };
+        match &written {
+            Ok(()) => {
+                tracing::info!(pid = self.pid, path = %path.display(), "crash monitor: wrote minidump");
+            }
+            Err(error) => tracing::warn!(pid = self.pid, %error, "crash monitor: no minidump"),
+        }
+        written.map(|()| path)
+    }
+}
 
-        if ok {
-            tracing::info!(pid = self.pid, path = %path.display(), "crash monitor: wrote minidump");
-            Some(path)
-        } else {
-            tracing::warn!(pid = self.pid, "crash monitor: MiniDumpWriteDump failed");
-            None
+/// Dumps a process into `path`, leaving no file there unless the dump is whole.
+///
+/// The dump goes to a `.partial` file next to `path` first, and is renamed into place only once
+/// `MiniDumpWriteDump` succeeds, so a failure never leaves an empty `.dmp` for the bundle.
+fn write_minidump(
+    process: &OwnedHandle,
+    pid: u32,
+    mut exception: MINIDUMP_EXCEPTION_INFORMATION,
+    path: &Path,
+    full_memory: bool,
+) -> Result<(), DumpFailure> {
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+
+    let file = File::create(&partial).map_err(|source| DumpFailure::Create {
+        path: partial.clone(),
+        source,
+    })?;
+    let written = dump::write_dump(
+        process.as_ptr() as RawHandle,
+        pid,
+        file.as_raw_handle(),
+        Some(&mut exception),
+        full_memory,
+    );
+    drop(file);
+
+    // NOTE: no retry without the exception information. That dump would lack the fault's
+    // context and stack, which are what make a crash dump worth having. See #5492.
+    if let Err(source) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(DumpFailure::Write {
+            source,
+            access: HandleAccess::of(process),
+        });
+    }
+    std::fs::rename(&partial, path).map_err(|source| {
+        let _ = std::fs::remove_file(&partial);
+        DumpFailure::Rename {
+            path: path.to_owned(),
+            source,
+        }
+    })
+}
+
+/// Why the monitor has no minidump of a crashed process.
+#[derive(Debug, thiserror::Error)]
+enum DumpFailure {
+    #[error("failed to create {path}")]
+    Create {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{source}; {access}")]
+    Write {
+        #[source]
+        source: DumpError,
+        /// What the process handle could do, which explains most failures.
+        access: HandleAccess,
+    },
+    #[error("failed to move the finished dump to {path}")]
+    Rename {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// The access a process handle was actually granted, as far as a dump cares.
+#[derive(Debug, Clone, Copy)]
+struct HandleAccess(Option<u32>);
+
+impl HandleAccess {
+    fn of(process: &OwnedHandle) -> Self {
+        Self(process.granted_access())
+    }
+
+    /// Whether the handle can read the process's memory, which a dump needs. A mask that could
+    /// not be read counts as able: there is nothing to warn about.
+    ///
+    /// Only the one bit is checked: Windows adds rights of its own, so the mask is never just
+    /// what was asked for.
+    fn can_read_memory(self) -> bool {
+        self.0.is_none_or(|granted| granted & PROCESS_VM_READ != 0)
+    }
+}
+
+impl fmt::Display for HandleAccess {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            None => write!(formatter, "the process handle's access could not be read"),
+            Some(granted) if !self.can_read_memory() => write!(
+                formatter,
+                "the process handle had {granted:#x}, without PROCESS_VM_READ"
+            ),
+            Some(granted) => write!(formatter, "the process handle had {granted:#x}"),
         }
     }
 }
@@ -1363,7 +1454,7 @@ mod tests {
     use winapi::{
         shared::{
             ntstatus::{STATUS_CONTROL_C_EXIT, STATUS_STACK_BUFFER_OVERRUN},
-            winerror::ERROR_IO_PENDING,
+            winerror::{E_ACCESSDENIED, ERROR_IO_PENDING},
         },
         um::{
             errhandlingapi::GetLastError,
@@ -2084,6 +2175,54 @@ mod tests {
         std::fs::write(&log_path, "something else").expect("a file in its place");
 
         assert_eq!(log.contents().expect("read"), b"the layer's log");
+    }
+
+    /// A handle without `PROCESS_VM_READ`, which a security product can hand out while letting
+    /// the open succeed, makes the dump fail. The failure carries the error and what the handle
+    /// had, and leaves no empty `.dmp` to be bundled.
+    #[test]
+    fn a_dump_through_a_handle_without_vm_read_says_why_and_leaves_no_file() {
+        let session = SessionDir::new("dump-access");
+        let mut child = mirrord_command::resolve_command("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a process to dump");
+        let pid = child.id();
+        let process = OwnedHandle::kernel(unsafe {
+            OpenProcess(PROCESS_QUERY_INFORMATION | SYNCHRONIZE, FALSE, pid)
+        })
+        .expect("open the process without PROCESS_VM_READ");
+        let path = session.0.join("mirrord-crash_test_ping_pid1.dmp");
+        // Exception pointers that live in the dumped process, as a crash signal gives them.
+        let exception = MINIDUMP_EXCEPTION_INFORMATION {
+            ThreadId: 0,
+            ExceptionPointers: 0x1000 as *mut _,
+            ClientPointers: 1,
+        };
+
+        let failure = write_minidump(&process, pid, exception, &path, false)
+            .expect_err("a dump without PROCESS_VM_READ fails");
+        child.kill().expect("end the process");
+        child.wait().expect("reap the process");
+
+        let DumpFailure::Write { source, access } = &failure else {
+            panic!("the dump call itself fails: {failure:?}");
+        };
+        assert_eq!(
+            source.code, E_ACCESSDENIED as u32,
+            "access denied: {failure}"
+        );
+        assert!(!access.can_read_memory(), "{failure}");
+        assert!(
+            failure.to_string().contains("without PROCESS_VM_READ"),
+            "the reason names the missing right: {failure}"
+        );
+        let left = std::fs::read_dir(&session.0)
+            .expect("the session directory")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect::<Vec<_>>();
+        assert!(left.is_empty(), "no dump file is left: {left:?}");
     }
 
     #[test]
