@@ -11,6 +11,9 @@
 //! - `<stem>.record.txt` — the raw in-process crash record (code, address, faulting module, stack),
 //!   when the handler captured one.
 //! - `<stem>.modules.txt` — the crashing process's module inventory, when it could be enumerated.
+//! - `<stem>.vendors.txt` — the vendor line of every process scanned so far this session: which
+//!   security products each had loaded. Bundle only: the report is meant to be safe to post, and
+//!   a machine's security products are not.
 //! - `<stem>.dmp` — the minidump, when dumps are enabled. It stays on disk for the whole session
 //!   and is removed once folded into the archive at session end.
 //!
@@ -223,6 +226,8 @@ pub struct CrashReport<'a> {
     pub mirrord_version: &'a str,
     /// The shared incident stem all of this incident's artifact file names are built from.
     pub stem: &'a str,
+    /// The vendor line of every process scanned so far this session.
+    pub vendor_scan: &'a [String],
 }
 
 /// One reported incident in a session, accumulated by the monitor so the session archive can be
@@ -292,6 +297,9 @@ pub fn write_artifacts(
     let report_written = write_report(directory, report, &report_text);
     if let Some(modules) = report.modules {
         write_modules(directory, report.stem, modules);
+    }
+    if !report.vendor_scan.is_empty() {
+        write_vendor_scan(directory, report.stem, report.vendor_scan);
     }
 
     // Log it so it appears in the monitor's console too.
@@ -740,6 +748,18 @@ fn write_modules(directory: &Path, stem: &str, modules: &str) {
     }
 }
 
+/// Writes the session's vendor lines so far to this incident's flat file, for the archive.
+fn write_vendor_scan(directory: &Path, stem: &str, lines: &[String]) {
+    let path = directory.join(format!("{stem}.vendors.txt"));
+    let text = lines.iter().fold(String::new(), |mut text, line| {
+        let _ = writeln!(text, "{line}");
+        text
+    });
+    if let Err(error) = File::create(&path).and_then(|mut file| file.write_all(text.as_bytes())) {
+        tracing::warn!(%error, "crash report: failed to write the vendor scan");
+    }
+}
+
 /// The inputs a session archive is built from — grouped because the incremental build and the
 /// finalize pass take the same set.
 pub struct SessionArchive<'a> {
@@ -813,11 +833,13 @@ fn build_session_archive(archive: &SessionArchive) -> io::Result<Option<PathBuf>
     // `.report.txt`s.
     let has_payload = !logs.is_empty()
         || incidents.iter().any(|incident| {
-            ["record.txt", "modules.txt", "dmp"].iter().any(|suffix| {
-                directory
-                    .join(format!("{}.{suffix}", incident.stem))
-                    .exists()
-            })
+            ["record.txt", "modules.txt", "vendors.txt", "dmp"]
+                .iter()
+                .any(|suffix| {
+                    directory
+                        .join(format!("{}.{suffix}", incident.stem))
+                        .exists()
+                })
         });
     if !has_payload {
         return Ok(None);
@@ -848,6 +870,7 @@ fn build_session_archive(archive: &SessionArchive) -> io::Result<Option<PathBuf>
             ("report.txt", "crash-report.txt"),
             ("record.txt", "crash-record.txt"),
             ("modules.txt", "modules.txt"),
+            ("vendors.txt", "vendor-scan.txt"),
         ] {
             let src = directory.join(format!("{}.{suffix}", incident.stem));
             if let Ok(data) = std::fs::read(&src) {
@@ -1085,6 +1108,7 @@ mod tests {
             modules: None,
             mirrord_version: "test",
             stem: "stem",
+            vendor_scan: &[],
         }
     }
 

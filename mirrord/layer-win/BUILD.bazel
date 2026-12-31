@@ -16,6 +16,8 @@ crate.shared_library(
 )
 
 crate.unit_tests(
+    # The source scan in `tests::vendor_scan` reads both crates' sources from its runfiles.
+    data = glob(["src/**/*.rs"]) + ["//mirrord/utils-win:sources"],
     target_compatible_with = MSVC_ONLY,
 )
 

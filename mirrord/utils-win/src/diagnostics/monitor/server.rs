@@ -17,7 +17,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, RawHandle},
     },
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
     time::Duration,
 };
 
@@ -67,8 +67,9 @@ use windows_sys::{
 
 use super::{
     ACK_FAILED, ACK_READY, CLEAN_EVENT_PREFIX, CRASH_EVENT_PREFIX, CrashInfo, DONE_EVENT_PREFIX,
-    INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Registration, STEM_PREFIX,
-    is_log_name, read_reason, read_registration,
+    INFO_SECTION_PREFIX, InitReport, KIND_INIT_FAILURE, MAX_STEM_LEN, Message, Registration,
+    STEM_PREFIX, is_log_name, read_message, read_reason,
+    vendor_scan::{self, ModuleReport, VendorLine, VendorScanner},
 };
 use crate::diagnostics::{
     dump,
@@ -119,6 +120,8 @@ struct Registry {
     pending_reports: usize,
     /// Whether the session is being torn down, after which it accepts no more reports.
     closed: bool,
+    /// The vendor line of every process scanned so far, in order, for the incident bundles.
+    vendor_lines: Vec<String>,
 }
 
 impl Registry {
@@ -133,6 +136,7 @@ impl Registry {
             init_incidents: HashMap::new(),
             pending_reports: 0,
             closed: false,
+            vendor_lines: Vec::new(),
         }
     }
 }
@@ -151,16 +155,24 @@ struct Session {
     report_files: Mutex<()>,
     /// Where the logs of registered processes have to be.
     log_directory: LogDirectory,
+    /// Which security products the session's processes have loaded, read by a helper process.
+    vendor_scans: VendorScanner,
+    /// The vendor scanner --vendor line of each scanned process--> [`record_vendor_lines`], which
+    /// takes it once, when the monitor starts serving.
+    vendor_line_rx: Mutex<Option<mpsc::Receiver<VendorLine>>>,
 }
 
 impl Session {
     fn new(root_pid: u32, config: MonitorConfig) -> Self {
+        let (vendor_scans, vendor_line_rx) = VendorScanner::new(vendor_scan::launch_helper());
         Self {
             log_directory: LogDirectory::new(config.dump_directory.clone()),
             config,
             registry: Mutex::new(Registry::new(root_pid)),
             idle: Condvar::new(),
             report_files: Mutex::new(()),
+            vendor_scans,
+            vendor_line_rx: Mutex::new(Some(vendor_line_rx)),
         }
     }
 
@@ -384,6 +396,16 @@ pub fn serve(listener: TcpListener, root_pid: u32, config: MonitorConfig) -> io:
 
     let session = Arc::new(Session::new(root_pid, config));
 
+    let vendor_line_rx = session
+        .vendor_line_rx
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(vendor_line_rx) = vendor_line_rx {
+        let session = Arc::clone(&session);
+        std::thread::spawn(move || record_vendor_lines(&session, vendor_line_rx));
+    }
+
     // Exit when the root CLI dies, so the monitor never outlives its session even if the CLI exits
     // via `exec` without running destructors. The watchdog also cleans up an ephemeral session dir.
     {
@@ -434,7 +456,10 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
     // A client that connects but stalls before writing must not wedge the whole accept loop.
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
 
-    let mut registration = read_registration(stream)?;
+    let mut registration = match read_message(stream)? {
+        Message::Registration(registration) => registration,
+        Message::Modules(report) => return accept_modules(stream, session, report),
+    };
     tracing::info!(
         pid = registration.pid,
         parent_pid = registration.parent_pid,
@@ -534,6 +559,51 @@ fn accept(stream: &mut TcpStream, session: &Arc<Session>) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+/// Takes a registered process's module list for the vendor scan, and acks it.
+///
+/// The scan itself runs in the helper, off this loop. A list for a pid that never registered is
+/// refused: the monitor reads files only on behalf of processes it watches.
+fn accept_modules(
+    stream: &mut TcpStream,
+    session: &Session,
+    report: ModuleReport,
+) -> io::Result<()> {
+    let name = session
+        .lock()
+        .nodes
+        .iter()
+        .rev()
+        .find(|node| node.pid == report.pid)
+        .map(|node| node.name.clone());
+    let Some(name) = name else {
+        tracing::warn!(
+            pid = report.pid,
+            "crash monitor: refused a module list for a process that never registered"
+        );
+        stream.write_all(&[ACK_FAILED])?;
+        return stream.flush();
+    };
+
+    session.vendor_scans.submit(&name, report);
+    stream.write_all(&[ACK_READY])?;
+    stream.flush()
+}
+
+/// Logs each process's vendor line as it completes, and keeps it for the incident bundles.
+///
+/// The line goes through this process's tracing, so it lands wherever the CLI's log goes, with or
+/// without an incident.
+fn record_vendor_lines(session: &Session, vendor_line_rx: mpsc::Receiver<VendorLine>) {
+    for line in vendor_line_rx {
+        if line.is_notable() {
+            tracing::warn!("crash monitor: {line}");
+        } else {
+            tracing::info!("crash monitor: {line}");
+        }
+        session.lock().vendor_lines.push(line.to_string());
+    }
 }
 
 /// Opens a registered process's log and records it on the process's node, for every report
@@ -914,6 +984,7 @@ struct Snapshot {
     root_pid: u32,
     incidents: Vec<Incident>,
     session_id: String,
+    vendor_lines: Vec<String>,
 }
 
 impl Snapshot {
@@ -926,6 +997,7 @@ impl Snapshot {
             root_pid: registry.root_pid,
             incidents: registry.incidents.clone(),
             session_id: registry.session_id.clone(),
+            vendor_lines: registry.vendor_lines.clone(),
         };
         (snapshot, extra)
     }
@@ -1007,6 +1079,7 @@ fn write_and_show(
         modules,
         mirrord_version: &config.version,
         stem: subject.stem,
+        vendor_scan: &snapshot.vendor_lines,
     };
     let written = report::write_artifacts(
         &report,
@@ -1047,6 +1120,7 @@ impl PidWatch {
             let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), FALSE, INFINITE) };
 
             if result == WAIT_OBJECT_0 + 1 {
+                session.vendor_scans.process_ended(self.pid, &self.name);
                 let exit_code = exit_code_of(&self.process);
                 let exit = exit_code.map_or_else(
                     || "unavailable".to_owned(),
@@ -1599,7 +1673,7 @@ mod tests {
         let stem = super::super::incident_stem("child", pid);
         let ack = super::super::exchange(
             address,
-            &Registration {
+            &Message::Registration(Registration {
                 pid,
                 parent_pid: 1,
                 name: "child.exe".to_owned(),
@@ -1607,7 +1681,7 @@ mod tests {
                 stem: stem.clone(),
                 log_name: None,
                 init_report: Some(InitReport::Failed("the layer failed".to_owned())),
-            },
+            }),
             Duration::from_secs(1),
             Duration::from_secs(5),
         )
@@ -1988,7 +2062,7 @@ mod tests {
         };
         let ack = super::super::exchange(
             address,
-            &Registration {
+            &Message::Registration(Registration {
                 pid,
                 parent_pid: 1,
                 name: "ping.exe".to_owned(),
@@ -1996,7 +2070,7 @@ mod tests {
                 stem: stem.clone(),
                 log_name: Some(log_name.to_owned()),
                 init_report: None,
-            },
+            }),
             Duration::from_secs(1),
             Duration::from_secs(5),
         )
@@ -2084,6 +2158,37 @@ mod tests {
         std::fs::write(&log_path, "something else").expect("a file in its place");
 
         assert_eq!(log.contents().expect("read"), b"the layer's log");
+    }
+
+    /// The monitor reads files on behalf of the processes it watches only, so a module list for
+    /// a pid that never registered is refused, and nothing is scanned for it.
+    #[test]
+    fn a_module_list_from_an_unregistered_process_is_refused() {
+        let session = SessionDir::new("modules-unregistered");
+        let monitor = quiet_session(&session);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = {
+            let monitor = Arc::clone(&monitor);
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                accept(&mut stream, &monitor).expect("the module list");
+            })
+        };
+
+        let ack = super::super::exchange(
+            address,
+            &Message::Modules(ModuleReport {
+                pid: 4242,
+                modules: Vec::new(),
+            }),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+        )
+        .expect("exchange");
+        server.join().expect("server");
+
+        assert_eq!(ack, ACK_FAILED, "no registration, no scan");
     }
 
     #[test]

@@ -26,10 +26,16 @@
 //! is what catches an external `TerminateProcess` (the EDR-kill hypothesis), where no handler ever
 //! runs and no dump is possible.
 //!
+//! ## The vendor scan
+//!
+//! Once it has reported ready, a registered layer sends its process's module list over the same
+//! TCP endpoint, as a second [`Message`]. The monitor works out which security products are
+//! loaded from outside the app, with a helper process (see [`vendor_scan`]).
+//!
 //! ## Layout
 //!
 //! This file is the shared protocol both sides agree on: the per-pid object names, the
-//! `CrashInfo` shared-section layout, the [`Registration`] wire format, and its codec. The two
+//! `CrashInfo` shared-section layout, the [`Message`] wire format, and its codec. The two
 //! sides live in submodules: `channel` is what a registered layer holds and signals through,
 //! `server` is the monitor's accept-and-watch loop.
 
@@ -42,9 +48,12 @@ use std::{
 
 mod channel;
 mod server;
+pub mod vendor_scan;
 
 pub use channel::{MonitorChannel, register};
 pub use server::{MonitorConfig, serve};
+
+use self::vendor_scan::ModuleReport;
 
 /// Reports a layer-startup problem of another process, on that process's behalf.
 ///
@@ -101,7 +110,7 @@ pub fn report_init_failure_for(monitor: SocketAddr, pid: u32, parent_pid: u32, r
 
     match exchange(
         monitor,
-        &registration,
+        &Message::Registration(registration),
         INIT_FAILURE_REPORT_CONNECT_TIMEOUT,
         INIT_FAILURE_REPORT_BUDGET,
     ) {
@@ -119,6 +128,38 @@ pub fn report_init_failure_for(monitor: SocketAddr, pid: u32, parent_pid: u32, r
         ),
     }
 }
+
+/// Sends this process's modules to the monitor, for the vendor scan.
+///
+/// The layer only lists its modules and the NT paths of their mapped files. Reading each file's
+/// version resource runs in the monitor's helper, never in the app (see [`vendor_scan`]). The
+/// exchange is bounded like a registration, and a failure costs only the scan.
+///
+/// # Arguments
+///
+/// * `monitor` - the session's monitor.
+/// * `report` - this process's modules.
+pub fn send_modules(monitor: SocketAddr, report: ModuleReport) {
+    // mirrord's own traffic, from the layer's startup worker: straight to `ws2_32`, never routed
+    // to the cluster by the layer's own socket hooks.
+    let _internal = crate::internal_thread::InternalGuard::enter();
+
+    match exchange(
+        monitor,
+        &Message::Modules(report),
+        MODULES_CONNECT_TIMEOUT,
+        MODULES_BUDGET,
+    ) {
+        Ok(ACK_READY) => {}
+        Ok(_) => tracing::warn!(%monitor, "the crash monitor refused the module list"),
+        Err(error) => tracing::warn!(%monitor, %error, "the crash monitor took no module list"),
+    }
+}
+
+/// How long [`send_modules`] may spend connecting.
+const MODULES_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the whole [`send_modules`] exchange may take, connect included.
+const MODULES_BUDGET: Duration = Duration::from_secs(3);
 
 /// The stem every artifact of one incident is named from: a fixed prefix, a timestamp, the
 /// sanitized process name, bounded (see [`stem_name`]), and the pid.
@@ -197,15 +238,14 @@ const INIT_FAILURE_REPORT_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long the whole [`report_init_failure_for`] exchange may take, connect included.
 const INIT_FAILURE_REPORT_BUDGET: Duration = Duration::from_secs(3);
 
-/// Sends a registration and reads the monitor's one-byte answer, all within `budget`.
+/// Sends a message and reads the monitor's one-byte answer, all within `budget`.
 ///
-/// The registration is encoded and checked against the monitor's size limit before anything is
-/// sent.
+/// The message is encoded and checked against the monitor's size limit before anything is sent.
 ///
 /// # Arguments
 ///
 /// * `address` - the monitor's TCP endpoint.
-/// * `registration` - what to send.
+/// * `message` - what to send.
 /// * `connect_timeout` - how much of the budget the connect may use.
 /// * `budget` - the bound on the whole exchange.
 ///
@@ -214,7 +254,7 @@ const INIT_FAILURE_REPORT_BUDGET: Duration = Duration::from_secs(3);
 /// The acknowledgement byte, [`ACK_READY`] or [`ACK_FAILED`].
 fn exchange(
     address: SocketAddr,
-    registration: &Registration,
+    message: &Message,
     connect_timeout: Duration,
     budget: Duration,
 ) -> io::Result<u8> {
@@ -231,7 +271,7 @@ fn exchange(
         }
     };
 
-    let message = encode_registration(registration)?;
+    let message = encode_message(message)?;
 
     let mut stream = TcpStream::connect_timeout(&address, connect_timeout.min(budget))?;
 
@@ -274,8 +314,9 @@ pub const ACK_READY: u8 = 1;
 /// Registration rejected; the monitor could not prepare.
 const ACK_FAILED: u8 = 0;
 
-/// Upper bound on a registration message, to guard the reader.
-const MAX_MESSAGE_LEN: usize = 64 * 1024;
+/// Upper bound on a message, to guard the reader. A module list of a few hundred modules with long
+/// paths stays well below it.
+const MAX_MESSAGE_LEN: usize = 1024 * 1024;
 
 /// How long the crashing process waits for the monitor to finish the dump.
 const DUMP_ACK_TIMEOUT_MS: u32 = 10_000;
@@ -305,6 +346,15 @@ struct CrashInfo {
     exception_pointers: u64,
     reason_len: u32,
     reason: [u8; REASON_CAPACITY],
+}
+
+/// What a client sends the monitor over TCP, one per connection.
+#[derive(bincode::Encode, bincode::Decode, Debug, Clone)]
+pub enum Message {
+    /// A process registers, or a startup problem is reported on its behalf.
+    Registration(Registration),
+    /// A registered process's modules, for the vendor scan.
+    Modules(ModuleReport),
 }
 
 /// A layer's registration with the monitor.
@@ -362,15 +412,15 @@ fn read_reason(info: &CrashInfo) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Encodes a registration as the length-prefixed bincode message the monitor reads.
-fn encode_registration(registration: &Registration) -> io::Result<Vec<u8>> {
-    let bytes = bincode::encode_to_vec(registration, bincode::config::standard())
+/// Encodes a message as the length-prefixed bincode the monitor reads.
+fn encode_message(message: &Message) -> io::Result<Vec<u8>> {
+    let bytes = bincode::encode_to_vec(message, bincode::config::standard())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     // The monitor refuses anything larger, so there is no point sending it.
     if bytes.len() > MAX_MESSAGE_LEN {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "registration message too large",
+            "monitor message too large",
         ));
     }
 
@@ -380,23 +430,34 @@ fn encode_registration(registration: &Registration) -> io::Result<Vec<u8>> {
     Ok(message)
 }
 
-/// Reads a length-prefixed bincode registration.
-pub fn read_registration(stream: &mut TcpStream) -> io::Result<Registration> {
+/// Reads a length-prefixed bincode message.
+pub fn read_message(stream: &mut TcpStream) -> io::Result<Message> {
     let mut length = [0u8; 4];
     stream.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
     if length > MAX_MESSAGE_LEN {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "registration message too large",
+            "monitor message too large",
         ));
     }
 
     let mut bytes = vec![0u8; length];
     stream.read_exact(&mut bytes)?;
-    let (registration, _) = bincode::decode_from_slice(&bytes, bincode::config::standard())
+    let (message, _) = bincode::decode_from_slice(&bytes, bincode::config::standard())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(registration)
+    Ok(message)
+}
+
+/// Reads a message that has to be a registration, for the tests that play the monitor.
+pub fn read_registration(stream: &mut TcpStream) -> io::Result<Registration> {
+    match read_message(stream)? {
+        Message::Registration(registration) => Ok(registration),
+        Message::Modules(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a registration, got a module list",
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -433,7 +494,7 @@ mod tests {
 
         let ack = exchange(
             address,
-            &registration(Some("the layer failed")),
+            &Message::Registration(registration(Some("the layer failed"))),
             Duration::from_secs(1),
             Duration::from_secs(5),
         )
@@ -448,12 +509,49 @@ mod tests {
         assert_eq!(received.pid, 4242);
     }
 
+    /// A layer's module list reaches the monitor whole, NT paths included, as the second kind of
+    /// message on the registration endpoint.
+    #[test]
+    fn a_module_list_travels_as_its_own_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let monitor = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let received = read_message(&mut stream).expect("read the message");
+            stream.write_all(&[ACK_READY]).expect("ack");
+            received
+        });
+        let report = ModuleReport {
+            pid: 4242,
+            modules: vec![vendor_scan::ModulePath {
+                name: "kernel32.dll".to_owned(),
+                mapped: Some(r"\Device\HarddiskVolume3\Windows\System32\kernel32.dll".to_owned()),
+            }],
+        };
+
+        let ack = exchange(
+            address,
+            &Message::Modules(report.clone()),
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+        )
+        .expect("exchange");
+        let received = monitor.join().expect("monitor thread");
+
+        assert_eq!(ack, ACK_READY);
+        assert!(
+            matches!(&received, Message::Modules(received) if *received == report),
+            "the same module list arrives: {received:?}"
+        );
+    }
+
     /// A registration the monitor would refuse is not sent at all.
     #[test]
     fn an_oversized_registration_is_refused_before_sending() {
         let mut oversized = registration(Some(&"x".repeat(MAX_MESSAGE_LEN)));
         oversized.name = "child.exe".to_owned();
-        let error = encode_registration(&oversized).expect_err("too large to send");
+        let oversized = Message::Registration(oversized);
+        let error = encode_message(&oversized).expect_err("too large to send");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
         // Nothing listens here; the size check has to fail first.
@@ -484,7 +582,7 @@ mod tests {
         let started = Instant::now();
         let result = exchange(
             address,
-            &registration(Some("the layer failed")),
+            &Message::Registration(registration(Some("the layer failed"))),
             Duration::from_millis(500),
             Duration::from_millis(700),
         );

@@ -45,6 +45,13 @@ cc_library(
     target_compatible_with = WINDOWS_ONLY,
 )
 
+# The layer's source scan checks this crate's sources too, since the layer links it.
+filegroup(
+    name = "sources",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//mirrord/layer-win:__pkg__"],
+)
+
 crate.unit_tests(
     target_compatible_with = WINDOWS_ONLY,
 )
