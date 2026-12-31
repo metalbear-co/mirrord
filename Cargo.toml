@@ -364,7 +364,7 @@ shellexpand = "3"
 shlex = "2"
 smallvec = "1"
 socket2 = { version = "0.5", features = ["all"] }
-stork = { git = "https://github.com/metalbear-co/stork.git", rev = "a88686e764145be5d1d8f81d4be5bfb4ed217d89" }
+stork = { git = "https://github.com/metalbear-co/stork.git", rev = "00b09b121e3006897e932f980ea708da48d8c713" }
 strsim = "0.11"
 strum = "0.27.1"
 strum_macros = "0.27.1"
