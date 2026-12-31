@@ -1,8 +1,10 @@
 //! Gives the CLI the layer that it loads into the programs that it runs, as a file.
 
-use std::path::Path;
-#[cfg(any(feature = "standalone", test))]
-use std::path::PathBuf;
+use std::{
+    ffi::OsString,
+    io,
+    path::{Component, Path, PathBuf, Prefix},
+};
 
 #[cfg(any(feature = "standalone", test))]
 use mirrord_progress::Progress;
@@ -61,7 +63,8 @@ fn write_layer(path: &Path, bytes: &[u8]) -> CliResult<()> {
     }
 
     let error = |error| CliError::LayerExtractError(path.to_owned(), error);
-    let directory = path.parent().unwrap_or(Path::new("."));
+    let target = verbatim(path).map_err(error)?;
+    let directory = target.parent().unwrap_or(Path::new("."));
     let file = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
     std::fs::write(file.path(), bytes).map_err(error)?;
 
@@ -72,8 +75,8 @@ fn write_layer(path: &Path, bytes: &[u8]) -> CliResult<()> {
         .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))
         .map_err(error)?;
 
-    match file.persist_noclobber(path) {
-        Err(persist) if persist.error.kind() != std::io::ErrorKind::AlreadyExists => {
+    match file.persist_noclobber(&target) {
+        Err(persist) if persist.error.kind() != io::ErrorKind::AlreadyExists => {
             return Err(error(persist.error));
         }
         _ => {}
@@ -83,11 +86,51 @@ fn write_layer(path: &Path, bytes: &[u8]) -> CliResult<()> {
     Ok(())
 }
 
+/// Returns `path` as a verbatim Windows path (`\\?\C:\…`), which Win32 calls take past `MAX_PATH`,
+/// and returns it unchanged on other platforms, which have no such limit.
+///
+/// `std` makes the paths that it opens verbatim itself, but `tempfile` passes its paths to
+/// `SetFileAttributesW` and `MoveFileExW` as they are
+/// ([tempfile#444](https://github.com/Stebalien/tempfile/issues/444)). Without this, a layer whose
+/// path is past `MAX_PATH`, as in a long `TEMP`, isn't written: persisting it fails with "os error
+/// 3".
+fn verbatim(path: &Path) -> io::Result<PathBuf> {
+    if !cfg!(windows) {
+        return Ok(path.to_owned());
+    }
+
+    // Windows doesn't normalize a verbatim path, so this resolves `.`, `..` and `/` first.
+    let absolute = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = absolute.components().next() else {
+        return Ok(absolute);
+    };
+
+    let mut verbatim = OsString::from(r"\\?\");
+    match prefix.kind() {
+        // `C:\dir` becomes `\\?\C:\dir`.
+        Prefix::Disk(_) => verbatim.push(prefix.as_os_str()),
+        // `\\server\share\dir` becomes `\\?\UNC\server\share\dir`.
+        Prefix::UNC(server, share) => {
+            verbatim.push(r"UNC\");
+            verbatim.push(server);
+            verbatim.push(r"\");
+            verbatim.push(share);
+        }
+        // Verbatim paths are left as they are, and so are device paths (`\\.\…`).
+        _ => return Ok(absolute),
+    }
+    verbatim.push(absolute.components().skip(1).collect::<PathBuf>());
+    Ok(verbatim.into())
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::{fs, sync::Mutex};
+
+    #[cfg(windows)]
+    use winapi::shared::minwindef::MAX_PATH;
 
     use super::*;
 
@@ -179,5 +222,45 @@ mod tests {
         write_layer(&path, b"other contents").unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"layer contents");
+    }
+
+    /// A user whose temporary directory is nearly `MAX_PATH` long, so that the layer's path in it
+    /// is past `MAX_PATH`, still gets the layer from the standalone CLI.
+    ///
+    /// Windows ignores a `TEMP` past `MAX_PATH` itself, so this is the longest one users have.
+    #[cfg(windows)]
+    #[test]
+    fn the_layer_is_written_past_max_path_in_a_long_temporary_directory() {
+        let root = tempfile::tempdir().expect("the test's directory is created");
+        let mut temp_dir = root.path().to_owned();
+        // Leaves room for `\mirrord` under `MAX_PATH`, but not for the layer's file name.
+        while temp_dir.as_os_str().len() < MAX_PATH - 40 {
+            temp_dir.push("long-folder");
+        }
+        let directory = default_layer_dir(&temp_dir, LAYER_ID, &RecordingProgress::default())
+            .expect("the layer's directory is under MAX_PATH");
+        let path = directory.join(format!("{LAYER_ID}-libmirrord_layer.dll"));
+        assert!(
+            path.as_os_str().len() > MAX_PATH,
+            "the layer's path must be past MAX_PATH for this test, but it's {}",
+            path.display()
+        );
+
+        write_layer(&path, b"layer contents").expect("the layer is written past MAX_PATH");
+
+        assert_eq!(
+            fs::read(&path).expect("the layer exists"),
+            b"layer contents",
+            "the layer holds the bytes that were written"
+        );
+        let entries: Vec<_> = fs::read_dir(&directory)
+            .expect("the layer's directory is listed")
+            .map(|entry| entry.expect("the entry is read").file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            [path.file_name().expect("the layer's path ends in its name")],
+            "only the layer is left in its directory, with no temporary file"
+        );
     }
 }
