@@ -63,6 +63,7 @@
     * [ECS Sample App](using-mirrord/beyond-kubernetes/ecs-sample-app.md)
   * [AWS Batch](using-mirrord/beyond-kubernetes/aws-batch.md)
   * [Cloudflare Containers](using-mirrord/beyond-kubernetes/cloudflare-containers.md)
+  * [AWS Lambda](using-mirrord/beyond-kubernetes/lambda.md)
 * [Targeting Pods by Label](using-mirrord/targeting-pods-by-label.md)
 * [Local UI](using-mirrord/local-ui.md)
 * [Subscribing to Events](using-mirrord/subscribe.md)
