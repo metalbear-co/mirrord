@@ -253,6 +253,7 @@ Each preview is created as `mirrord preview start` would create it for the servi
 | `sync` | Ignored. Used by [`mirrord preview sync`](preview-environments-code-sync.md) |
 
 * `config_patch` can set any `mirrord.json` option except `feature.preview.image`, which is rejected.
+* To build a service's preview from its manifests or Helm chart instead of the target's live spec, set `feature.preview.spec_resources` or `feature.preview.helm` in its `config_patch`. See [Building a Preview From Your Manifests](#with-mirrord-preview-up).
 * Queues are [split by the key](../using-mirrord/multiple-concurrent-sessions.md#queue-splitting), as in `mirrord up`'s `split` mode. This only applies to deployment, rollout and statefulset targets.
 * When the target is a single workload, not a label selector, the preview uses the [database branches defined on its `MirrordSplitConfig`](../sharing-the-cluster/db-branching.md#branches-defined-on-the-workload).
 * To change either default, set `feature.split_queues` or `feature.db_branches` in `config_patch`. Set it to `[]` to turn it off.
@@ -829,6 +830,36 @@ output with `--resource` gives the same result.
 because the target lives in another cluster than the one the CLI talks to. `--resource` requires
 CLI 3.271.0 or later and `--chart` CLI 3.275.0 or later, both with operator 3.218.0 or later;
 with an older operator the CLI refuses them instead of starting a preview from the live spec.
+
+#### With `mirrord preview up`
+
+`mirrord preview up` has no `--resource` or `--chart` flags. Set `feature.preview.spec_resources`
+or `feature.preview.helm` in each service's `config_patch` instead:
+
+```yaml
+services:
+  api:
+    target:
+      path: deployment/api
+    config_patch:
+      feature:
+        preview:
+          spec_resources: ["./api/k8s/"]
+  web:
+    target:
+      path: deployment/web
+    config_patch:
+      feature:
+        preview:
+          helm:
+            chart: "./web/chart"
+            values: ["./web/values-qa.yaml"]
+```
+
+Each service's preview is then built from its own files, with the same checks as
+`mirrord preview start`. A service without either setting gets a copy of its target's live
+spec. Relative paths are read from the directory `mirrord preview up` runs in, not from the
+directory of the `mirrord-up.yaml`.
 
 ***
 
