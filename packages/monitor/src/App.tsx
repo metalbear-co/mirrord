@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
-import { CloudCog, CloudOff } from 'lucide-react'
+import { CloudCog, CloudOff, KeyRound } from 'lucide-react'
 import type {
   CloudSessionsResponse,
   OperatorSessionSummary,
@@ -22,7 +22,7 @@ import {
   emitUserBlocked,
   emitUserSucceeded,
 } from './analytics'
-import { api } from './api'
+import { api, UnauthorizedError } from './api'
 import { selectKubeContext, useKubeContexts } from './contextStore'
 import { collectEvents } from './eventsStore'
 import { useNamespaces } from './namespacesStore'
@@ -83,6 +83,9 @@ export default function App({
     supportsBridge: false,
   })
   const [connected, setConnected] = useState(false)
+  const [staleToken, setStaleToken] = useState(false)
+  // A rejected token stays rejected, so report the block once instead of on every poll tick.
+  const staleTokenReported = useRef(false)
   const [loading, setLoading] = useState(true)
   const [telemetryPref, setTelemetryPref] = useTelemetryPref()
 
@@ -167,11 +170,19 @@ export default function App({
           setSessions(data)
           cancelReplayOfEndedSession(data)
           setConnected(true)
+          setStaleToken(false)
+          staleTokenReported.current = false
         })
         .catch((err: unknown) => {
           if (cancelled) return
           console.error(err)
           setConnected(false)
+          const stale = err instanceof UnauthorizedError
+          setStaleToken(stale)
+          if (stale && !staleTokenReported.current) {
+            staleTokenReported.current = true
+            emitUserBlocked('ui_token_stale', { status: 401 })
+          }
         })
         .finally(() => {
           if (!cancelled) setLoading(false)
@@ -492,7 +503,21 @@ export default function App({
           onQueryChange={setSearchQuery}
         />
         <div className="flex-1 overflow-hidden">
-          {selectedLocal ? (
+          {staleToken ? (
+            <div className="flex h-full items-center justify-center p-8">
+              <div className="border-destructive/40 bg-destructive/5 flex max-w-xl gap-4 rounded-lg border p-5">
+                <KeyRound className="text-destructive mt-0.5 h-6 w-6 shrink-0" />
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    {strings.staleToken.title}
+                  </h2>
+                  <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
+                    {strings.staleToken.help}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : selectedLocal ? (
             <SessionDetail
               session={selectedLocal}
               onKill={() => void handleKill(selectedLocal.session_id)}

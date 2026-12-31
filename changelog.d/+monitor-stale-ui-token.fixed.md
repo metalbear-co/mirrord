@@ -1,0 +1,1 @@
+The session monitor says when a tab's access token is out of date, rather than showing the same disconnected state as a stopped `mirrord ui`. `mirrord ui` issues a new access token every time it starts, so a tab left open across a restart stops loading sessions until you open the address that the new run printed.
