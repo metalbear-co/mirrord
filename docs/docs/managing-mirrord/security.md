@@ -77,6 +77,43 @@ allowedNamespaces:
 
 The `mirrord-operator` ClusterRole then keeps only the rules for cluster-scoped resources, such as nodes and `SubjectAccessReview`s. The rules for pods, workloads and Secrets move to a Role in each listed namespace and in the Operator's own namespace, and the Operator refuses sessions in any other namespace. The namespaces must exist before you install. If you set `agent.extraConfig.namespace`, `operator.applicationPauseAutoSync` or `operator.suspendFluxControllers`, also list the agent, Argo CD or Flux namespaces. This mode doesn't work with multi-cluster.
 
+#### Adding namespaces with a label
+
+From Operator `X.XXX.X`, with `namespaced: true`, the Operator also works in every namespace that has the label `mirrord.metalbear.co/enabled=true`. You can add or remove the label without changing the chart or restarting the Operator.
+
+The chart doesn't create the Operator's permissions in these namespaces. In each one, bind the `mirrord-operator-namespaced` ClusterRole to the Operator's service account:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mirrord-operator-namespaced-binding
+  namespace: team-c
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mirrord-operator-namespaced
+subjects:
+  - kind: ServiceAccount
+    name: mirrord-operator
+    namespace: mirrord
+```
+
+To use a different label, set `namespaceSelector` to a label selector:
+
+```yaml
+namespaced: true
+namespaceSelector: mirrord=enabled
+```
+
+When you remove the label, the Operator ends the mirrord sessions in the namespace and deletes the agents, copied pods, preview environments, and database branches it created there.
+
+To remove mirrord from a namespace without leaving resources behind, follow these steps in order, and let each one finish before you start the next:
+
+1. Delete any `MirrordSplitConfig` resources in the namespace, and wait until they are gone. This lets the Operator remove its finalizer from them.
+2. Remove the label from the namespace. The Operator must be running, and its RoleBinding must still exist in the namespace. Don't restart or upgrade the Operator until it has ended all sessions and deleted all preview environments in the namespace.
+3. Delete the Operator's RoleBinding in the namespace.
+
 ## What can a developer access through mirrord?
 
 A developer who can use mirrord on a target gets what the target's process has: its environment variables, files, traffic and network. Each part below says how to limit it.
