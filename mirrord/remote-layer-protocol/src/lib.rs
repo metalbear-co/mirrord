@@ -1,6 +1,11 @@
 use std::{ffi::OsStr, fmt, net::SocketAddr, str::FromStr, time::Duration};
 
 use bincode::{Decode, Encode};
+pub use queue_gate::{
+    QUEUE_GATE_MARGIN, QUEUE_GATE_SOCKET_ENV, QUEUE_GATE_TIMEOUT, QueueGateAck, QueueGateMessage,
+};
+
+mod queue_gate;
 
 /// Environment variable used by the remote layer and workload companion to exchange accepted
 /// sockets over the connection handoff socket.
@@ -193,15 +198,15 @@ impl FromStr for GateMessage {
     }
 }
 
-/// A line of the admission gate that isn't a message this version knows, which includes an `exit`
-/// whose code isn't in `0..=255`. The reader skips such a line, as the line format allows newer
-/// writers to add messages.
+/// A line of the admission gate or of the [queue gate](queue_gate) that isn't a message this
+/// version knows, which includes an `exit` whose code isn't in `0..=255`. The reader skips such a
+/// line, as the line format allows newer writers to add messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnknownGateLine;
 
 impl fmt::Display for UnknownGateLine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("not an admission gate message this version knows")
+        formatter.write_str("not a gate message this version knows")
     }
 }
 
@@ -250,6 +255,14 @@ impl FromStr for GateAck {
 /// The layer reads it once at load time, so its `execve` hook can put the layer back on
 /// `LD_PRELOAD` for a child started with an environment that doesn't list it.
 pub const REMOTE_LAYER_PATH_ENV: &str = "MIRRORD_REMOTE_LAYER_PATH";
+
+/// Environment variable with which the bootstrap has the remote layer make every port that the
+/// application binds shareable (`SO_REUSEPORT`), by setting it to anything.
+///
+/// The bootstrap sets it for an application that it may replace by starting a second one next to
+/// it. The second one binds the same ports, which the kernel only allows when the sockets of both
+/// were made so before they were bound.
+pub const SHARE_PORTS_ENV: &str = "MIRRORD_REMOTE_SHARE_PORTS";
 
 /// Metadata sent alongside a transferred accepted socket fd on the connection handoff side channel.
 #[derive(Encode, Decode, Debug, Eq, PartialEq, Hash, Clone)]

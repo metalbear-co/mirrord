@@ -4,6 +4,7 @@ mod aws_batch;
 mod error;
 mod handoff;
 mod incoming;
+pub(crate) mod queue_splits;
 mod replica_id;
 
 pub(crate) use admission::{Admission, AdmissionHandle};
