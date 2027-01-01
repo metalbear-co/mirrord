@@ -171,6 +171,19 @@ schedule. What's only on `main` hasn't shipped and needs no compatibility; what'
   with the prompt in `skills/.github/docs-sync-prompt.md`, and opens a pull request with the result.
 - `metalbear-co/mirrord-vscode` and `metalbear-co/mirrord-intellij` drive the CLI; `ci.yaml` runs their end-to-end
   tests on release branches.
+- `metalbear-co/operator` (private) links the mirrord crates and uses mirrord's Bazel module, both pinned to one mirrord
+  commit. `operator_compat_check` in `ci.yaml` moves that pin to the pull request merged into `main`, and fails when the
+  operator doesn't build with it. Deprecating an API that the operator uses fails it too, because warnings fail the
+  operator's build, and so does a change in `MODULE.bazel` that the operator's has to repeat.
+  - If your pull request breaks the operator, push an operator branch with the same name that fixes it, and re-run the
+    failed jobs. Merge the pull request first, then that branch, with its mirrord pin moved to the merge commit.
+  - If the operator branch has another name, or your pull request is stacked on the one that needs it, link the operator
+    pull request with a line such as `Operator PR: metalbear-co/operator#123` in your pull request's description.
+  - A re-run checks the same merge commit as the first run, so it can lack mirrord changes that the operator already
+    uses. The operator's run says so when it fails. Merge `main` into your pull request and push instead.
+  - Until that branch merges, the check fails on other pull requests too. If yours didn't cause the failure, don't push
+    an operator branch: add the `skip-operator-check` label and re-run the failed jobs, because adding a label doesn't
+    start CI.
 - `metalbear-co/test-images` builds the app images the end-to-end tests deploy.
 
 ## Generated Files

@@ -147,6 +147,126 @@ jobs:
 
   # ── checks (no build) ───────────────────────────────────────────────
 
+  # A change to the public API of a crate the operator uses blocks the next bump of the mirrord pin in
+  # the operator, until someone adapts the operator to it. This moves the pin and compiles the operator
+  # with the crates of this PR merged into `main`, the commit the other jobs build, so a PR that
+  # doesn't contain a change that already merged isn't judged without it. It runs through
+  # `check-mirrord-compat.yaml` in the operator repo, whose logs are private, since compiler errors
+  # quote the operator's code. That workflow checks the operator PR that an `Operator PR:` line in this
+  # PR's description links, or else the operator branch named like the branch of this PR, or else
+  # `main`.
+  #
+  # The operator branch merges after this PR, so while it is open, operator `main` doesn't compile
+  # with mirrord `main`, and other PRs fail this check. They can add the `skip-operator-check` label
+  # and re-run the failed jobs. The label is read when the job runs, since a re-run gets the labels
+  # of the original event. Fork and Dependabot PRs don't get the secrets, and the merge queue doesn't
+  # run it, as a PR in the queue has already passed it or been labeled to skip it.
+  operator_compat_check:
+    needs: [plan]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      needs.plan.outputs.build_changed == 'true' && needs.plan.outputs.content_only != 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check for the skip label
+        id: skip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if grep -qx skip-operator-check <<< "$labels"; then
+            echo "Skipped by the skip-operator-check label."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub App token (operator repo, dispatch)
+        id: dispatch-token
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ secrets.CUBBY_CLIENT_ID }}
+          private-key: ${{ secrets.CUBBY_PRIVATE_KEY }}
+          owner: metalbear-co
+          repositories: operator
+          permission-actions: write
+
+      - name: Start the operator check
+        id: dispatch
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: metalbear-co/return-dispatch@dac7338c24ea3a5c470ba13f9c3425537afa3439 # main
+        with:
+          token: ${{ steps.dispatch-token.outputs.token }}
+          ref: main
+          repo: operator
+          owner: metalbear-co
+          workflow: check-mirrord-compat.yaml
+          workflow_inputs: |
+            {
+              "mirrord_commit": "${{ github.sha }}",
+              "mirrord_branch": ${{ toJSON(github.head_ref) }},
+              "mirrord_pr": "${{ github.event.pull_request.number }}"
+            }
+          workflow_timeout_seconds: 600
+          workflow_job_steps_retry_seconds: 30
+
+      - name: Show the operator run
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        env:
+          RUN_URL: ${{ steps.dispatch.outputs.run_url }}
+        run: echo "Operator check at $RUN_URL"
+
+      # App tokens expire after an hour, so the wait gets its own and ends before it does.
+      - name: Create GitHub App token (operator repo, await)
+        id: await-token
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        with:
+          app-id: ${{ secrets.CUBBY_CLIENT_ID }}
+          private-key: ${{ secrets.CUBBY_PRIVATE_KEY }}
+          owner: metalbear-co
+          repositories: operator
+          permission-actions: read
+
+      - name: Wait for the operator check
+        id: wait
+        if: ${{ steps.skip.outputs.skip != 'true' }}
+        uses: metalbear-co/await-remote-run@1fef79c6a9f061b4acf1773834285709fa4a7d5f # main
+        with:
+          token: ${{ steps.await-token.outputs.token }}
+          repo: operator
+          owner: metalbear-co
+          run_id: ${{ steps.dispatch.outputs.run_id }}
+          run_timeout_seconds: 3300
+          poll_interval_ms: 10000
+
+      # A failed label lookup already explains itself in its own log.
+      - name: Explain the failure
+        if: ${{ failure() && steps.skip.outcome == 'success' && steps.skip.outputs.skip != 'true' }}
+        env:
+          WAIT: ${{ steps.wait.outcome }}
+          RUN_URL: ${{ steps.dispatch.outputs.run_url }}
+        run: |
+          if [ "$WAIT" != failure ]; then
+            echo "::error::The operator check didn't start, or its run wasn't found." \
+              "The step that failed says why."
+            exit 0
+          fi
+          echo "::error::The operator check failed: $RUN_URL." \
+            "If that run says that the mirrord commit is outdated, merge main into this PR and push, because a" \
+            "re-run checks the same commit again." \
+            "If the operator doesn't compile with this PR merged into main, push an operator branch" \
+            "named like this PR's branch that fixes it, and re-run the failed jobs." \
+            "If the fix is in an operator PR whose branch has another name, such as that of a PR this one is" \
+            "stacked on, link it with a line like 'Operator PR: metalbear-co/operator#123' in the description first." \
+            "If operator main is already broken by an earlier mirrord PR, add the skip-operator-check label" \
+            "and re-run the failed jobs instead."
+
   install_script:
     needs: [plan]
     if: ${{ needs.plan.outputs.install_script_changed == 'true' || needs.plan.outputs.ci_changed == 'true' }}
@@ -460,6 +580,7 @@ jobs:
         e2e,
         lint,
         install_script,
+        operator_compat_check,
       ]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
