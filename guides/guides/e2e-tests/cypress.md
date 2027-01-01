@@ -177,7 +177,7 @@ The output shows that the test with the header gets the local greeting, and the 
 
 ## Run the suite in CI
 
-In CI, use `mirrord ci start`. It starts the service in the background and returns, so the next step can run the tests. It uses the CI API key, and the session does not take a seat. See [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci).
+In CI, use `mirrord ci start`. It starts the service in the background and returns, so the next step can run the tests. The session does not take a seat. On the Enterprise plan, the command needs a CI API key. See [mirrord for CI](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci).
 
 `mirrord ci start` takes the arguments of `mirrord exec` and reads a `mirrord.json` file. It does not read `mirrord-up.yaml`. Put the same target and filter in a `mirrord.json` file:
 
@@ -233,7 +233,7 @@ mirrord ci stop
 exit $status
 ```
 
-The script stops with an error if your change does not answer in 60 tries, so the tests never run against staging only. Replace the `grep` check with a check that only your change passes, for example a version field in the response. Set the `MIRRORD_CI_API_KEY` secret. `mirrord ci start` shows this output, and then the tests run:
+The script stops with an error if your change does not answer in 60 tries, so the tests never run against staging only. Replace the `grep` check with a check that only your change passes, for example a version field in the response. On the Enterprise plan, set the `MIRRORD_CI_API_KEY` secret. `mirrord ci start` shows this output, and then the tests run:
 
 ```
 session started
@@ -274,7 +274,7 @@ Cypress adds the header after the request leaves the browser. To see the header,
 
 ### Why do I use `mirrord up` on my machine and `mirrord ci start` in CI?
 
-`mirrord up` runs in the foreground and stops when you stop it. `mirrord ci start` runs the service in the background, so the CI job can continue to the tests. It also uses the CI API key, so the session does not take a seat.
+`mirrord up` runs in the foreground and stops when you stop it. `mirrord ci start` runs the service in the background, so the CI job can continue to the tests. The CI session does not take a seat.
 
 ### Do I need the mirrord browser extension?
 

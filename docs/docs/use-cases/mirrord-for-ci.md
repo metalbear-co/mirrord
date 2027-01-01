@@ -26,7 +26,7 @@ For step-by-step setups, see the guides for [GitLab CI](https://metalbear.com/mi
 
 ## Prerequisites
 
-1. Minimum mirrord CLI version `3.181.0`.
+1. Minimum mirrord CLI version `3.181.0`. The Team and Free plans need a [later version](#using-mirrord-for-ci-on-each-plan).
 2. The CI runner must be able to access the Kubernetes cluster in which you want to test.
 
 ## Kubernetes requirements
@@ -35,14 +35,28 @@ The CI runner must be able to access the Kubernetes cluster where the service yo
 
 It's recommended that you create a Kubernetes [service account](https://kubernetes.io/docs/concepts/security/service-accounts/) for the CI runner.
 
-## Using mirrord for CI on the Enterprise tier
+## Using mirrord for CI on each plan
 
 {% hint style="info" %}
-This section only applies to Enterprise plan users. If you're using the open-source version of mirrord, skip ahead to [Starting a mirrord CI session](#starting-a-mirrord-ci-session).
+If you're using the open-source version of mirrord, without the Operator, skip ahead to [Starting a mirrord CI session](#starting-a-mirrord-ci-session). The Free plan is a license for the Operator, not the open-source version.
 {% endhint %}
 
-When the mirrord Operator is installed in the cluster, `mirrord ci` commands require a CI API key. Generating the key requires an Enterprise plan.
-Without the key, every CI runner would register as a new user and take up a seat. Sessions started with a CI API key don't take up seats. They are machine sessions, and they count towards the concurrent machine sessions of your [plan](https://metalbear.com/mirrord/pricing/).
+When the mirrord Operator is installed in the cluster, `mirrord ci` works on every plan. The full version is part of the [Enterprise plan](https://metalbear.com/mirrord/pricing/), and the Team and Free plans have a limited version:
+
+| | **Free (limited)** | **Team (limited)** | **Enterprise (full)** |
+|---|---|---|---|
+| **CI API key** | Not needed | Not needed | [Required](#creating-a-ci-api-key) |
+| **Pods per session** | One, even if the target has several | One, even if the target has several | All pods of the target |
+| **Features not in the plan** | Paid features, such as queue splitting, database branching, copy target, label targeting, preview environments, and multi-cluster | Enterprise features, such as preview environments and multi-cluster | None |
+| **Seats** | Not used | Not used | Not used. Sessions count toward your [concurrent sessions](../managing-mirrord/licensing.md#concurrent-sessions) |
+| **Minimum Operator version** | `3.220.0` | `3.224.0` | `3.149.0` |
+| **Minimum CLI version** | `3.272.0` | `3.272.0` | `3.181.0` |
+
+On the Team plan, the limit of one pod per session applies only to `mirrord ci`, not to `mirrord exec`.
+
+### Creating a CI API key
+
+On the Enterprise plan, including the free trial, `mirrord ci start` and `mirrord ci container` require a CI API key.
 
 You can get the key by running the command:
 
