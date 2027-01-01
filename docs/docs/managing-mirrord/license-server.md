@@ -120,7 +120,8 @@ license:
   ## The easiest way to provide credentials is by allowing the license server's
   ## Kubernetes ServiceAccount to impersonate a GCP service account.
   ## This is done with the `.sa.gcpSa` setting below.
-  gsmRef: "projects/<PROJECT_ID>/secrets/<SECRET_NAME>/versions/<SECRET_VERSION>"
+  ## In Helm chart versions before 3.175.0, this value is called `gsmRef`. Set only one of the two.
+  pemGsmRef: "projects/<PROJECT_ID>/secrets/<SECRET_NAME>/versions/<SECRET_VERSION>"
   key: "my-very-secret-string"
 
 sa:
@@ -170,6 +171,33 @@ kubectl create secret generic mirrord-operator-license \
 ```
 
 The Operator pod will wait until the secret exists and start automatically once it's created, no restart needed. If you create the secret before installing instead, make sure the `mirrord` namespace already exists and is Helm-managed, otherwise `helm install` will fail to adopt it.
+
+## Replacing the License
+
+When you renew your license or change its number of seats, you get a new license file. Replace the old file before the old license expires. Keep the license key, because the operators use it to get the new license.
+
+1. Upgrade the license server to Helm chart version **3.253.0** or later while it still has the old license. In that version the server remembers which license the seats in use belong to, so do not combine this upgrade with the next step.
+2. Put the new file where the license server reads it from:
+   * `license.file.data`: replace the content in `values.yaml` and run `helm upgrade`.
+   * `license.file.secret`: replace the `license.pem` key in that cluster secret.
+   * `license.pemGsmRef`, or `license.gsmRef` if your values still use the older name: add a new version of the secret. If the reference names a fixed version, change it in `values.yaml` and run `helm upgrade`.
+3. Restart the license server, which reads the file only when it starts:
+
+   ```bash
+   kubectl rollout restart deployment/mirrord-license-server -n mirrord
+   ```
+
+The operators get the new license within an hour, without a restart.
+
+What carries over to the new license, from version 3.253.0 on:
+
+| | Same subscription, as in a renewal or a seat change | Another subscription |
+| --- | --- | --- |
+| Clusters and feature gate hits on the dashboard | Kept | Kept |
+| Seats in use | Kept until the next billing date. A new start date begins a new billing month, which frees the seats last used before it. | Start again from zero |
+| Usage from operators that still have the old license | Counted | Ignored until they get the new license |
+
+In earlier versions, the clusters and feature gate hits disappear from the dashboard after you replace the license. They come back when you upgrade.
 
 ## Getting a Utilisation Report from the License Server
 

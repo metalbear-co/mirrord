@@ -183,7 +183,7 @@ kubectl create secret generic mirrord-operator-license-pem \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-With a License Server, replace the certificate in the License Server's `values.yaml` and upgrade its release. The License Server reads the certificate only when it starts, so restart it:
+With a License Server, first read [Replacing the License](license-server.md#replacing-the-license), which says what to upgrade before you replace the certificate. Then replace the certificate in the License Server's `values.yaml` and upgrade its release. The License Server reads the certificate only when it starts, so restart it:
 
 ```bash
 # From your chart repository
