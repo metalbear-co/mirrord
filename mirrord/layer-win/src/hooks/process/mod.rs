@@ -79,37 +79,6 @@ type GetProcAddressType =
     unsafe extern "system" fn(hModule: HMODULE, lpProcName: *const i8) -> *mut c_void;
 static GET_PROC_ADDRESS_ORIGINAL: OnceLock<&GetProcAddressType> = OnceLock::new();
 
-/// The program a `CreateProcessInternalW` call starts, as the log names it.
-///
-/// Only the program, never its arguments: a command line can carry secrets (`curl -H
-/// "Authorization: Bearer ..."`), and the log goes into the crash bundle.
-///
-/// # Arguments
-///
-/// * `application` - the caller's application name, which names the program when it is given.
-/// * `command_line` - the caller's command line. Without an application name, its first token is
-///   the program: up to the closing quote when it starts with one, otherwise up to the first space
-///   or tab. An unquoted path with spaces is cut at the first space, as Windows first tries it.
-///
-/// # Returns
-///
-/// The program, or `None` when the caller gave neither.
-fn program_name(application: Option<String>, command_line: Option<&str>) -> Option<String> {
-    if application.is_some() {
-        return application;
-    }
-
-    let command_line = command_line?.trim_start_matches([' ', '\t']);
-    let program = match command_line.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next(),
-        None => command_line.split([' ', '\t']).next(),
-    };
-
-    program
-        .filter(|program| !program.is_empty())
-        .map(str::to_owned)
-}
-
 /// Reads one of the caller's null-terminated wide arguments, for the log only.
 ///
 /// # Safety
@@ -183,19 +152,18 @@ unsafe extern "system" fn create_process_internal_w_hook(
         .and_then(|value| InjectionMethod::parse(value).ok())
         .unwrap_or_else(init_layer_injection_method);
 
-    // The program and where it starts, because a bundle has to say which program failed to
-    // start: "The system cannot find the file specified" means little without what it was trying
-    // to run. Its arguments stay out of the log (see `program_name`).
+    // The whole command line, at `info` so a default run's log has it: a bundle has to say which
+    // program failed to start and what launched it, and a program name alone often doesn't
+    // (`powershell.exe` runs whatever its arguments say). The line can carry secrets, and the
+    // crash bundle says so to whoever shares it.
     //
-    // The string conversions in a hook this hot are affordable because `tracing` builds a field
-    // only when something is listening, and nothing listens at debug in a default run.
-    tracing::debug!(
+    // Building these strings costs little next to creating a process, and only when a sink
+    // listens at `info`. See #5501.
+    tracing::info!(
         parent_pid = std::process::id(),
         env_count = ?env_vars.as_ref().map(|environment| environment.len()),
-        program = ?program_name(
-            unsafe { wide_argument(application_name) },
-            unsafe { wide_argument(command_line) }.as_deref(),
-        ),
+        application = ?unsafe { wide_argument(application_name) },
+        command_line = ?unsafe { wide_argument(command_line) },
         current_directory = ?unsafe { wide_argument(current_directory) },
         creation_flags = format!("{creation_flags:#010x}"),
         inherit_handles = inherit_handles != 0,
@@ -696,34 +664,5 @@ mod tests {
             ]),
             "the COMPlus spelling"
         );
-    }
-
-    /// The log names the program and nothing the caller passed it.
-    #[test]
-    fn only_the_program_is_named() {
-        let named = |application: Option<&str>, command_line: Option<&str>| {
-            program_name(application.map(str::to_owned), command_line)
-        };
-
-        assert_eq!(
-            named(
-                None,
-                Some(r#""C:\Program Files\curl.exe" -H "Authorization: Bearer x""#)
-            ),
-            Some(r"C:\Program Files\curl.exe".to_owned()),
-            "a quoted path ends at its closing quote"
-        );
-        assert_eq!(
-            named(None, Some("  curl.exe\t-H secret")),
-            Some("curl.exe".to_owned()),
-            "an unquoted program ends at the first space or tab"
-        );
-        assert_eq!(
-            named(Some(r"C:\Windows\cmd.exe"), Some("cmd /c echo secret")),
-            Some(r"C:\Windows\cmd.exe".to_owned()),
-            "the application name names the program when it is given"
-        );
-        assert_eq!(named(None, None), None);
-        assert_eq!(named(None, Some("   ")), None);
     }
 }
