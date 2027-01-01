@@ -159,7 +159,7 @@ To work with just the payload, extract `.data` with `jq`:
 mirrord subscribe --key my-key | jq '.data'
 ```
 
-Every payload that describes an intercepted message carries `mode`: `steal` if only your session received it, `mirror` if the workload received a copy too, or `filtered` if it matched no filter (see [Unmatched messages](#unmatched-messages)). `http_response` has none - a response is routed with the request it answers - and neither does `lagged`, which is about the stream rather than a message.
+Every payload that describes an intercepted message carries `mode`: `steal` if only your session received it, `mirror` if the workload received a copy too, `share` if a visitor sent the request through a [share link](share-links.md) and only your session received it (operator `3.250.0` or newer), or `filtered` if it matched no filter (see [Unmatched messages](#unmatched-messages)). `http_response` has none - a response is routed with the request it answers - and neither does `lagged`, which is about the stream rather than a message.
 
 **`data` is one of the following (payloads shown on their own):**
 

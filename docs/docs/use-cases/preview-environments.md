@@ -299,29 +299,38 @@ When `mirrord-up.yaml` (or the file passed with `-f`) exists, `mirrord preview d
 
 ## Sharing a Preview via a Link
 
-By default, opening a Preview Environment as a recipient requires the mirrord browser extension, which injects the `baggage: mirrord-session=<key>` header the operator routes on. That works for developers, but it's a non-starter for sharing a preview with a non-technical stakeholder.
-
-`mirrord-share-ingress` moves that header injection off the client and onto a server-side component, so a plain HTTPS link works on its own with nothing to install on the recipient's side. Each shareable preview is reachable at its own per-service host, `<service>--<key>-<random>.<shareDomain>` (where `<service>` is the target workload's sanitized `metadata.name`), printed by `mirrord preview start` as the `preview URL`.
-
-The service and key make the link recognizable and the random suffix makes it unguessable; [stable share hosts](#stable-share-hosts) drop the suffix to mint `<service>--<key>.<shareDomain>`. The first shareable preview started under a key also receives the key-level global link (`<key>-<random>.<shareDomain>` with the same random suffix, or `<key>.<shareDomain>` with `stableSlugs: true`), printed as `global URL`, for its lifetime. When starting several services concurrently with `mirrord preview up`, whichever service starts first holds that global link; if it stops or expires while other sessions under the key remain live, existing siblings (even when replaced) do not take it over, and the next brand-new session started under the key without a carried host claims the global link.
-
-Running `mirrord preview start` (or `mirrord preview up`) again with the same key and target (for example on every push to a PR) replaces the session while keeping its host(s), so a link already posted keeps working with the new image. Once the session is gone, after `mirrord preview stop` or an expired TTL, the next start gets a new suffix. When the session's TTL expires the host stops resolving, and the link falls through to a "preview not found" page. By default that page redirects to your app domain after a few seconds; with `shareIngress.notFound.redirect: false` it is a plain 404 (see [Setup](#setup)).
-
-Keeping a random-suffix host across a replacement requires mirrord `3.274.0` or later and mirrord operator `3.221.0` or later; with an older operator or CLI every start gets a new suffix unless `operator.shareIngress.stableSlugs` is enabled.
-
 {% hint style="info" %}
-The preview URL works with any HTTP filter. A preview with a custom filter (a path filter, a different header, composed filters) additionally routes requests carrying the share link's injected baggage header, so its own filter keeps working for regular traffic while the link always reaches the preview. This requires mirrord `3.232.0` or later and mirrord operator `3.198.0` or later. Earlier operators give no preview URL to a preview with a custom filter.
+Share links require mirrord `3.274.0`, and version `3.250.0` of the operator and the share-ingress chart, or later.
 {% endhint %}
+
+Visitors normally need the mirrord browser extension to open a Preview Environment, because the extension adds the `baggage: mirrord-session=<key>` header that the operator routes on. With `mirrord-share-ingress` in the cluster, they can open a plain HTTPS link instead, with nothing to install.
+
+`mirrord preview start` prints the link as the `preview URL`. Each previewed service gets its own, `<service>--<key>-<random>.<shareDomain>`, where `<service>` is the target workload's sanitized `metadata.name`. The random suffix makes the link hard to guess; [stable share hosts](#stable-share-hosts) leave it out.
+
+The first preview started under a key also gets a link for the whole key, `<key>-<random>.<shareDomain>`, printed as the `global URL`. When that preview ends, previews already running under the key don't take the global link over. The next new preview started under the key gets it.
+
+Starting a preview again with the same key and target, for example on every push to a PR, keeps its links. After `mirrord preview stop` or an expired TTL, the links show a "Preview not found" page, and the next start creates new ones.
+
+A preview gets a link when its `feature.network.incoming.mode` is `steal` or `mirror`, whatever its HTTP filter is. A preview in `off` mode gets none.
+
+To share an application that runs on your machine, see [Sharing a Local Session via a Link](../using-mirrord/share-links.md).
 
 ### How it works
 
-`mirrord-share-ingress` runs as its own Deployment and Service. It watches Preview Environments and, on each request, matches the request host to a live preview, injects `baggage: mirrord-session=<key>`, and forwards in-cluster to the Service named after the preview's target. The operator's filtered steal at the target then routes the request to the preview pod, exactly as the browser extension's header would - the operator matches the injected header in addition to the session's own filter.
+`mirrord-share-ingress` finds the preview that a link belongs to by its hostname, and passes the visitor's request to the operator, which delivers it to the preview pod. The request never reaches the target. If the preview can't answer, the visitor gets an error page.
 
-Share-ingress uses the Service port whose `targetPort` is a port the preview steals on, preferring the first port in `feature.network.incoming.ports`, or Service port `80` when it is unset. For a headless Service, it uses the stolen port itself. This requires mirrord operator and the share-ingress chart `3.230.0` or later. Earlier versions use the first port in `feature.network.incoming.ports`, or `80` when it is unset. A target without such a Service can't be reached through its link. When share-ingress can't connect to the target within five seconds, the link returns a 502. To log where each request is forwarded, set the share-ingress chart's `server.logLevel` to `share_ingress=debug,mirrord=info,warn`.
+There are two exceptions:
 
-TLS and the public-facing ingress are owned by your platform team. You put an Ingress (or equivalent gateway) in front of the share-ingress Service that terminates TLS with a wildcard `*.<shareDomain>` certificate, preserves the `Host` header, and routes to the Service. Access control to the link is your responsibility as part of configuring that ingress.
+* While a `mirrord exec` session [pauses the preview](#interaction-with-mirrord-exec), share-ingress sends the request to the target's Service with the preview's `baggage` header. The `mirrord exec` session receives it if it steals requests with that header. Otherwise the target answers.
+* In a [multi-cluster](../using-mirrord/multi-cluster.md#preview-environments-in-multi-cluster) setup, the Primary can't deliver link requests to a preview on another cluster. A `steal` preview's requests go to the target's Service instead, and a `mirror` preview's link shows an error page.
 
-Share-ingress replaces the `Host` header with the in-cluster Service address, so an app that builds redirects, OAuth callbacks, or other absolute URLs should read the share host from `X-Forwarded-Host`. Share-ingress sets these forwarding headers, which requires mirrord operator and the share-ingress chart `3.245.0` or later:
+The link opens the first port in `feature.network.incoming.ports` that the target's Service exposes, or, when the list is unset, the port behind the Service's port `80`, or else behind the Service's first port that leads to a port the preview uses. The Service must have the same name as the target. Without one, the link works only if the preview uses a single port.
+
+If a link returns a `502`, share-ingress may have failed to connect to the operator or the Service within five seconds. Set the share-ingress chart's `server.logLevel` to `share_ingress=debug,mirrord=info,warn` to log where it sends each request.
+
+Your platform team provides the ingress in front of share-ingress. It must terminate TLS with a wildcard `*.<shareDomain>` certificate and preserve the `Host` header, and it controls who can open the links.
+
+An app that builds absolute URLs, such as redirects or OAuth callbacks, should read the link's hostname from `X-Forwarded-Host`. Share-ingress sets these headers:
 
 * `X-Forwarded-Host` is the share host the visitor opened, with its port if the visitor's URL had one. It replaces any incoming value.
 * `X-Forwarded-For` joins the incoming values into one header line and appends the address that share-ingress received the request from, which is your ingress.
@@ -351,7 +360,7 @@ Share-ingress replaces the `Host` header with the in-cluster Service address, so
 
     `appDomain` is where visitors land when a share link no longer resolves. A host with no live preview, such as an expired link or a mistyped host, gets a 404 page that redirects there after five seconds.
 
-    To handle missing previews yourself instead, turn the redirect off (share-ingress chart 3.215.0 or later). The 404 page then only says "Preview not found", with no redirect, refresh, or JavaScript, and `appDomain` is not needed:
+    To handle missing previews yourself instead, turn the redirect off. The 404 page then only says "Preview not found", with no redirect, refresh, or JavaScript, and `appDomain` is not needed:
 
     ```bash
     helm install mirrord-share-ingress metalbear/mirrord-operator-share-ingress \
@@ -392,6 +401,10 @@ Share-ingress replaces the `Host` header with the in-cluster Service address, so
     kubectl create secret tls share-ingress-tls \
       --cert=wildcard.crt --key=wildcard.key -n mirrord
     ```
+
+5.  Allow only share-ingress to reach port `4981` of the operator, for example with a NetworkPolicy. Share-ingress sends visitors' requests to that port, which doesn't authenticate its callers. A NetworkPolicy that selects the operator's pods must also allow its other ports. With `operator.hostNetwork`, restrict the port in the node security group instead.
+
+    If the two charts are installed in different namespaces, set `shareIngress.operatorUrl` in the share-ingress chart to `https://mirrord-operator.<operator namespace>.svc:4981`, and `operator.shareIngress.serviceUrl` in the operator chart to `http://mirrord-share-ingress.<share-ingress namespace>.svc`.
 
 ### Stable share hosts
 

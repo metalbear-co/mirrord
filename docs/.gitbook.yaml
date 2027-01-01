@@ -47,6 +47,7 @@ redirects:
   managing-mirrord/policies: sharing-the-cluster/policies.md
   managing-mirrord/outgoing-traffic-policies: sharing-the-cluster/outgoing-traffic-policies.md
   managing-mirrord/profiles: sharing-the-cluster/profiles.md
+  managing-mirrord/local-share-ingress: use-cases/preview-environments.md#setup
 
   # Coming soon / old preview-env locations → new locations
   coming-soon/preview-env/preview-env: use-cases/preview-environments.md
