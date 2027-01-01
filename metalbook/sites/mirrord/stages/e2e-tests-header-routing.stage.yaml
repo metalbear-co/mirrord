@@ -1,0 +1,38 @@
+# Drawn in place of e2e-tests-header-routing.svg on the Playwright and Cypress guides.
+replaces: e2e-tests-header-routing.svg
+title: How a browser test reaches the code on your laptop
+alt: The test runner opens the staging frontend in a browser. The browser sends requests with the header baggage mirrord-session=alice, and the frontend passes the header on to the greeting service. The mirrord agent matches the header and sends the request through the operator to the changed greeting service on your laptop. Requests from other users have no header, and the deployed greeting service handles them.
+view: steps
+size: [1000, 618]
+zones:
+  - {label: Staging cluster, box: [226, 20, 530, 580], color: violet, logo: k8s}
+actors:
+  runner: {kind: browser, label: Test browser, color: coral, at: [98, 226], size: [156, 104], chips: [0, 24]}
+  users: {kind: service, icon: user, label: Other users, note: and test runs, stack: true, at: [94, 466], size: [148, 108], chips: [48, -28]}
+  frontend: {kind: service, icon: globe, label: frontend, note: staging, at: [330, 346], size: [150, 116], chips: [50, -32]}
+  operator: {kind: router, label: mirrord operator, note: runs the session, at: [602, 126], size: [264, 148], slots: 1}
+  agent: {kind: router, label: mirrord agent, note: in the greeting pod, at: [602, 346], size: [264, 190], slots: 2, rules: [{y: 414, text: "mirrord-session=alice", color: coral, message: A}]}
+  greeting: {kind: app, label: greeting, note: deployed version, color: teal, at: [602, 536], size: [236, 84], k8s: false, chips: [90, -6]}
+  laptop: {kind: laptop, label: greeting, note: changed version, color: coral, at: [888, 344], size: [160, 116]}
+arrows:
+  operator > laptop: {sides: [right, top], number: 0.3}
+messages:
+  A: {color: coral, means: a request with your header}
+  O: {color: teal, means: a request with no header}
+steps:
+  - title: Test
+    say: The test runner, Playwright or Cypress, opens the staging frontend in a browser. It adds a header to every request.
+    send: ["runner -> frontend: A"]
+    point: {at: runner, side: top, say: "baggage: mirrord-session=alice", width: 20}
+  - title: Pass on
+    say: The frontend calls the greeting service and passes the header on, so the next service still knows whose request it is.
+    send: ["frontend -> agent: A"]
+  - title: Match
+    say: The mirrord agent matches the header. The request goes through the operator to the changed greeting service on your laptop.
+    send: ["agent ~> operator: A", "+operator ~> laptop: A"]
+    point: {at: laptop, side: bottom, say: "The test checks my code, before any deploy", width: 24, late: true}
+    mark: {laptop: ok}
+  - title: Others
+    say: Requests from other users have no header. The deployed greeting service answers them, so nobody else sees your change.
+    send: ["users -> frontend: O", "+frontend -> agent: O", "+agent -> greeting: O"]
+    mark: {laptop: ok, greeting: ok}

@@ -1,0 +1,51 @@
+# Drawn in place of ci-gitlab-flow-2.svg on the GitLab CI guide. The Jenkins guide starts from this file.
+replaces: ci-gitlab-flow-2.svg
+title: A preview pod for each merge request
+alt: A merge request starts a pipeline on the GitLab runner. It builds the new image and runs mirrord preview start, and the mirrord operator creates a preview pod in staging. The pipeline comments the key on the merge request. Requests from a reviewer with that key go to the preview pod, and all others go to the deployed orders. On merge or close, a stop job runs mirrord preview stop and the operator deletes the pod.
+view: steps
+size: [980, 626]
+zones:
+  - {label: GitLab runner, box: [14, 142, 280, 210], color: ink}
+  - {label: Staging cluster, box: [356, 24, 610, 588], color: violet, logo: k8s}
+actors:
+  request: {kind: service, icon: git, label: Merge request, note: GitLab, at: [190, 66], size: [160, 106], chips: [58, -28]}
+  pipeline: {kind: card, label: .gitlab-ci.yml, color: ink, code: false, at: [154, 266], size: [240, 120], chips: [96, -44], lines: ["Build: builds the new image", "Preview: starts the preview", "Stop: on merge or close"]}
+  reviewer: {kind: service, icon: user, label: Reviewer, note: "baggage: mirrord-session=KEY", color: coral, at: [154, 470], size: [232, 110]}
+  operator: {kind: router, label: mirrord operator, note: manages the previews, at: [517, 206], size: [262, 180], slots: 1}
+  agent: {kind: router, label: mirrord agent, note: on the orders pod, at: [517, 456], size: [262, 226], slots: 2, rules: [{y: 536, text: "mirrord-session=KEY", color: coral, message: K}]}
+  preview: {kind: app, label: Preview pod, note: the new image, color: coral, at: [844, 226], size: [190, 112], k8s: false, from: 2, chips: [0, 30]}
+  orders: {kind: app, label: Deployed orders, note: the target, color: teal, at: [844, 546], size: [190, 104], k8s: false, chips: [0, 28]}
+arrows:
+  request > pipeline: {shift: 28}
+  pipeline > request: {shift: 72}
+  agent > preview: {sides: [right, bottom], number: 0.3}
+messages:
+  P: {color: yellow, means: "a push, or a new merge request"}
+  S: {color: violet, means: start the preview}
+  X: {color: ink, means: stop the preview}
+  k: {color: coral, means: the key of the preview}
+  K: {color: coral, means: a request with the key}
+  O: {color: teal, means: any other request}
+steps:
+  - title: Build
+    say: Opening a merge request or pushing to it starts the pipeline. Its first job builds the new image.
+    send: ["request -> pipeline: P"]
+  - title: Preview
+    say: The preview job runs mirrord preview start, and the mirrord operator creates a preview pod with the new image.
+    clear: [pipeline]
+    send: ["pipeline ~> operator: S", "+operator ~> preview: S"]
+    point: {at: preview, side: top, say: "I copy the pod spec of the target", width: 40, late: true}
+  - title: Comment
+    say: The pipeline writes the key in a comment on the merge request, so a reviewer knows how to open the preview.
+    clear: [preview]
+    send: ["pipeline -> request: k"]
+  - title: Review
+    say: The mirrord agent sends the reviewer's requests, which carry the key, to the preview pod. All other requests go to the deployed orders.
+    clear: [request]
+    send: ["reviewer -> agent: K", "+agent ~> preview: K", "agent -> orders: O"]
+    mark: {preview: ok, orders: ok}
+  - title: Stop
+    say: When the merge request is merged or closed, the stop job runs mirrord preview stop, and the operator deletes the pod.
+    clear: [preview, orders]
+    send: ["pipeline ~> operator: X", "+operator ~> preview: X"]
+    point: {at: preview, side: top, say: "I also go away when my time limit, the TTL, runs out", width: 30, late: true}

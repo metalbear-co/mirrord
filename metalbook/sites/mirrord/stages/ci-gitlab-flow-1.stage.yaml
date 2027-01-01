@@ -1,0 +1,51 @@
+# Drawn in place of ci-gitlab-flow-1.svg on the GitLab CI guide. The Jenkins guide starts from this file.
+replaces: ci-gitlab-flow-1.svg
+title: Merge request tests against staging
+alt: A merge request starts a CI job on the GitLab runner. The job starts the service under test with mirrord ci start, and the tests send requests with the session key to the orders pod in staging. The mirrord agent sends requests with the key through the operator to the service on the runner, and all others to the deployed orders. Outgoing calls of the service go back through the operator and the agent to the other services and the database.
+view: steps
+size: [980, 626]
+zones:
+  - {label: GitLab runner, box: [14, 142, 280, 470], color: ink}
+  - {label: Staging cluster, box: [356, 24, 610, 588], color: violet, logo: k8s}
+actors:
+  request: {kind: service, icon: git, label: Merge request, note: GitLab, at: [190, 66], size: [160, 106], chips: [58, -28]}
+  job: {kind: service, icon: gear, label: CI job, note: .gitlab-ci.yml, at: [154, 246], size: [190, 106], chips: [66, -26]}
+  service: {kind: app, label: Service under test, note: runs with mirrord ci, color: coral, at: [154, 382], size: [212, 104], k8s: false, chips: [0, 28]}
+  tests: {kind: service, icon: test, label: Tests, note: send the baggage header, at: [154, 530], size: [190, 106]}
+  operator: {kind: router, label: mirrord operator, note: runs the session, at: [498, 316], size: [230, 250], slots: 1}
+  agent: {kind: router, label: mirrord agent, note: checks the header, at: [806, 470], size: [262, 256], slots: 1, rules: [{y: 562, text: "mirrord-session=KEY", color: coral, message: K}]}
+  others: {kind: service, icon: gear, label: Other services, note: and the database, stack: true, at: [738, 176], size: [150, 106], chips: [52, -28]}
+  orders: {kind: app, label: orders, note: deployed, color: teal, at: [896, 176], size: [112, 104], k8s: false, chips: [0, 28]}
+arrows:
+  request > job: {shift: 40}
+  operator > service: {shift: -22}
+  service > operator: {shift: 22}
+  agent > operator: {shift: 48}
+  operator > agent: {shift: 96}
+messages:
+  P: {color: yellow, means: "a push, or a new merge request"}
+  S: {color: violet, means: the start of a mirrord session}
+  K: {color: coral, means: a test request with the key}
+  O: {color: teal, means: any other request}
+  c: {color: sky, means: a call that the service makes}
+steps:
+  - title: Start
+    say: Opening a merge request or pushing to it starts the CI job. The job runs mirrord ci start, which starts the changed service on the runner.
+    send: ["request -> job: P", "+job ~> operator: S"]
+  - title: Test
+    say: The tests send requests to the orders pod in staging, the target. Each request has a baggage header with the session key.
+    clear: [job, operator]
+    send: ["tests -> agent: K"]
+  - title: Match
+    say: The mirrord agent checks the header. Requests with the key go through the operator to the service under test on the runner.
+    send: ["agent ~> operator: K", "+operator ~> service: K"]
+    mark: {service: ok}
+  - title: Others
+    say: Requests without the key go to the deployed orders, as they did before the test started.
+    send: ["agent -> orders: O"]
+    point: {at: orders, side: top, say: Others on staging notice nothing, width: 18}
+    mark: {service: ok, orders: ok}
+  - title: Calls out
+    say: Calls that the service makes go back through the operator and the agent, so it uses the real services and database of staging.
+    send: ["service ~> operator: c", "+operator ~> agent: c", "+agent ~> others: c"]
+    mark: {service: ok, orders: ok, others: ok}

@@ -1,0 +1,7 @@
+# Drawn in place of before-splitting-sqs.svg on the SQS page.
+replaces: before-splitting-sqs.svg
+like: before-splitting-kafka
+words: {"a topic in a Kafka cluster": an SQS queue, "A Kafka topic": An SQS queue, "a Kafka topic": an SQS queue, " topic": " queue"}
+zones: null
+actors:
+  orders: {at: [478, 130]}

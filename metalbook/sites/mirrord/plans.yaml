@@ -1,0 +1,66 @@
+# The page "Features by plan". One line per feature, with the smallest plan that has it.
+#
+#   from:  oss, team or enterprise. The build compares it with the "tags" at the top of the feature's page and says when they differ.
+#   proof: words copied from the page, for a feature whose tags are missing or say something else. They count instead of the tags.
+#   note:  a limit or an exception, shown under the feature
+#
+# The build also names pages for paying plans that no line here covers, so a new feature is not forgotten.
+page:
+  path: /getting-started/plans
+  title: Features by plan
+  after: /getting-started/what-is-mirrord
+  description: "Every mirrord feature and the plan it comes with: what is free and open source, what Team adds, and what needs Enterprise."
+  about: mirrord is free and open source for one developer. **Team** adds the mirrord Operator, so many people can share a cluster. **Enterprise** adds previews, CI and what larger companies need.
+  more: Prices, support and billing are on the [pricing page](https://metalbear.com/mirrord/pricing/).
+plans:
+  - {id: oss, name: Open source, says: Free}
+  - {id: team, name: Team, says: Everything in open source and more}
+  - {id: enterprise, name: Enterprise, says: Everything in Team and more}
+groups:
+  - name: Run local code in the cluster
+    rows:
+      - {name: Incoming traffic, says: Mirror or steal the traffic of a deployed app, page: /using-mirrord/incoming-traffic, from: oss}
+      - {name: Traffic filters, says: "Take only the requests with a header, path, method or JSON body", page: /using-mirrord/incoming-traffic/filter-incoming-traffic, from: oss}
+      - {name: Outgoing traffic, says: Reach services inside the cluster, page: /using-mirrord/outgoing-traffic, from: oss}
+      - {name: Environment variables, says: Use the variables of the deployed app, page: /using-mirrord/environment-variables, from: oss}
+      - {name: Remote files, says: Read and write files of the deployed app, page: /using-mirrord/file-operations, from: oss}
+      - {name: Port forwarding, says: Open a port of the cluster on your machine, page: /using-mirrord/port-forwarding, from: oss}
+      - {name: Several services at once, says: Run them from one file with mirrord up, page: /using-mirrord/multiple-concurrent-sessions, from: oss}
+      - {name: Local containers, says: Run a container on your machine as if it were in the cluster, page: /using-mirrord/local-container, from: oss}
+      - {name: Local UI, says: See your sessions in the browser, page: /using-mirrord/local-ui, from: oss}
+      - {name: Replay, says: Send recorded requests again, page: /using-mirrord/replay, from: oss}
+      - {name: Chaos testing, says: Add delays and errors to outgoing traffic, page: /use-cases/chaos-testing, from: oss}
+      - {name: AI coding agents, says: Let an agent on your machine test against the cluster, page: /use-cases/using-mirrord-with-ai, from: oss}
+      - {name: Encrypted HTTPS requests, says: Steal and filter requests of an app that handles TLS itself, page: /using-mirrord/incoming-traffic/steal-https, from: team}
+      - {name: Copy a target, says: Work with a copy of the app instead of the app itself, page: /using-mirrord/copy-target, from: team}
+      - {name: "Jobs, CronJobs, StatefulSets and Services", says: "Targets beyond Pods, Deployments and Argo Rollouts", page: /reference/targets, from: team, proof: mirrord for Teams adds support for the following workloads}
+      - {name: Targets by label, says: Pick the pods with a label, page: /using-mirrord/targeting-pods-by-label, from: team}
+      - {name: Event stream, says: Follow what happens in your sessions, page: /using-mirrord/subscribe, from: team}
+  - name: Share one cluster
+    rows:
+      - {name: Several people on one service, says: "Each one takes their own requests, at the same time", page: /sharing-the-cluster/overview, from: team}
+      - {name: Queue splitting, says: Everyone gets their own messages from a shared queue, page: /sharing-the-cluster/queue-splitting, from: team}
+      - {name: DB branching, says: A temporary database for each session, page: /sharing-the-cluster/db-branching, from: team}
+      - {name: Sessions, says: See and end the sessions in the cluster, page: /sharing-the-cluster/sessions, from: team}
+      - {name: Policies, says: Decide what people may do, page: /sharing-the-cluster/policies, from: team}
+      - {name: Profiles, says: Give everyone the same settings, page: /sharing-the-cluster/profiles, from: team}
+      - {name: Preview environments, says: "Deploy a change for review, next to the real app", page: /use-cases/preview-environments, from: enterprise}
+      - {name: mirrord for CI, says: Run tests in a shared cluster without using up seats, page: /use-cases/mirrord-for-ci, from: enterprise, proof: Generating the key requires an Enterprise plan, note: "The open-source version also runs in CI, without the Operator."}
+      - {name: AI agents in the cloud, says: Run code from AI sandboxes against staging, page: /use-cases/using-mirrord-with-ai/sandboxes, from: enterprise}
+      - {name: Multi-cluster, says: One session across several clusters, page: /using-mirrord/multi-cluster, from: enterprise}
+  - name: Beyond Kubernetes
+    rows:
+      - {name: Through MetalBear Cloud, says: Amazon ECS and Cloudflare Containers with nothing to install in a cluster, page: /using-mirrord/beyond-kubernetes/metalbear-cloud, from: oss, proof: "While it's in alpha, it's available on every plan, including Free.", note: On every plan while it is in alpha.}
+      - {name: Through your own Operator, says: Amazon ECS and AWS Batch with access managed in your cluster, page: /using-mirrord/beyond-kubernetes/operator-hosted, from: enterprise, note: In alpha.}
+  - name: Run it for your company
+    rows:
+      - {name: Dashboard, says: Who uses mirrord and for what, page: /managing-mirrord/admin-dashboard, from: team}
+      - {name: Monitoring, says: Metrics and logs for your own tools, page: /managing-mirrord/monitoring, from: team}
+      - {name: Jira integration, says: Session times in Jira, page: /managing-mirrord/jira-integration, from: team}
+      - {name: Single sign-on, says: Sign in with your company account, page: /managing-mirrord/sso, from: enterprise}
+      - {name: High availability, says: Sessions survive a restart of the Operator, page: /managing-mirrord/high-availability, from: enterprise}
+      - {name: Air-gapped clusters, says: Run without internet access, page: /managing-mirrord/air-gapped, from: enterprise}
+      - {name: License server, says: Manage licenses for several clusters yourself, page: /managing-mirrord/license-server, from: enterprise}
+      - {name: Usage data can be turned off, says: The Operator works without sending any, page: /managing-mirrord/licensing, from: enterprise, proof: "On the Enterprise plan, it's optional."}
+# Pages for paying plans that are not a feature of their own.
+skip: [/getting-started/quick-start/install-the-operator, /use-cases/using-mirrord-with-ai/agent-started-trials, /using-mirrord/beyond-kubernetes, /using-mirrord/sso-login, /managing-mirrord/security, /managing-mirrord/scalability, /managing-mirrord/node-upgrades, /reference/operator]

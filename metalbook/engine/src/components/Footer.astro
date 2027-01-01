@@ -1,0 +1,19 @@
+---
+import EditLink from 'virtual:starlight/components/EditLink';
+import LastUpdated from 'virtual:starlight/components/LastUpdated';
+import Pagination from 'virtual:starlight/components/Pagination';
+import { address } from '../nav';
+
+const related = Astro.locals.starlightRoute.entry.data.mb?.related ?? [];
+---
+
+<footer class="mb-footer">
+	{related.length > 0 && (
+		<nav class="mb-related" aria-labelledby="related">
+			<h2 id="related">Related pages</h2>
+			<div>{related.map((one) => <a href={address(one.path)}><small>{one.section}</small><strong>{one.title}</strong><span>{one.description}</span></a>)}</div>
+		</nav>
+	)}
+	<div class="mb-meta"><EditLink /><LastUpdated /></div>
+	<Pagination />
+</footer>

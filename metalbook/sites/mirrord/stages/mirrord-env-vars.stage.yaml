@@ -1,0 +1,38 @@
+# Drawn in place of mirrord-env-vars.svg on "Environment Variables Reference".
+replaces: mirrord-env-vars.svg
+title: How mirrord loads remote environment variables
+alt: Before your local process starts, mirrord-layer sends an ENV-REQUEST to the mirrord agent in the remote cluster. The agent reads the environment of the target pod from /proc/<container_pid>/environ and sends the variables back as REMOTE-ENV, and mirrord-layer sets them in your process.
+view: steps
+size: [980, 460]
+zones:
+  - {label: Your machine, box: [14, 16, 284, 428], color: ink}
+  - {label: Remote cluster, box: [388, 16, 578, 428], logo: k8s}
+actors:
+  process: {kind: laptop, label: Local process, color: coral, at: [156, 140], size: [196, 118], mirrord: false}
+  layer: {kind: router, label: mirrord-layer, note: in your process, at: [156, 348], size: [220, 152], slots: 2}
+  agent: {kind: router, label: mirrord agent, note: in the cluster, at: [520, 230], size: [220, 300], slots: 2, rules: [{y: 298, text: ENV-REQUEST, color: violet, message: ask}, {y: 350, text: REMOTE-ENV, color: teal, message: vars}]}
+  target: {kind: card, label: Target pod, color: teal, at: [820, 188], size: [274, 124], lines: ["/proc/<container_pid>/environ"], chips: [0, 34]}
+arrows:
+  layer > agent: {shift: -50}
+  agent > layer: {shift: 2}
+  agent > target: {shift: -26}
+  target > agent: {shift: 26}
+messages:
+  ask: {label: "?", color: violet, means: "ENV-REQUEST, asks for the variables"}
+  vars: {label: ENV, color: teal, means: "REMOTE-ENV, the variables of the target"}
+steps:
+  - title: Ask
+    say: Before your process starts, mirrord-layer asks the mirrord agent for the variables of the target. This is the ENV-REQUEST.
+    send: ["layer ~> agent: ask"]
+  - title: Read
+    say: The agent reads the environment of the target pod and gets its variables.
+    send: ["agent ~> target: ask", "+target ~> agent: vars"]
+    point: {at: target, side: bottom, say: "This file holds the variables of the running container", width: 28}
+  - title: Return
+    say: The agent sends the variables back to mirrord-layer as REMOTE-ENV.
+    clear: [target]
+    send: ["agent ~> layer: vars"]
+  - title: Set
+    say: mirrord-layer sets the variables first, and only then your process starts. It sees the same values as the target.
+    send: ["layer ~> process: vars"]
+    mark: {process: ok}

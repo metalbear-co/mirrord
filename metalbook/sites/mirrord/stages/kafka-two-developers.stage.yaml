@@ -1,0 +1,43 @@
+# Drawn in place of 2-users-kafka.svg on the Kafka page.
+replaces: 2-users-kafka.svg
+title: Two developers split one Kafka topic
+alt: A shop sends orders to a Kafka topic. The mirrord operator reads them and checks each one against the filters of the running sessions. Alice's order goes to a temporary topic that her laptop reads, Bob's order to one that his laptop reads, and every other order to one that the deployed app reads.
+view: steps
+size: [980, 640]
+actors:
+  shop: {kind: service, icon: shop, label: Shop, note: sends orders, at: [84, 76]}
+  orders: {kind: queue, label: orders, note: your topic, logo: kafka, at: [340, 76], size: [220, 62]}
+  operator: {kind: router, label: mirrord operator, note: sorts by filter, at: [340, 396], size: [240, 424], slots: 3, rules: [{y: 346, text: "user = alice", color: coral, message: A}, {y: 462, text: "user = bob", color: sky, message: B}, {y: 576, text: everything else, color: teal, message: C, code: false}]}
+  alice_topic: {kind: queue, label: for Alice, note: temporary, color: coral, temporary: true, at: [604, 346], size: [150, 60], slots: 2}
+  bob_topic: {kind: queue, label: for Bob, note: temporary, color: sky, temporary: true, at: [604, 462], size: [150, 60], slots: 2}
+  app_topic: {kind: queue, label: for the app, note: temporary, color: teal, temporary: true, at: [604, 576], size: [150, 60], slots: 2}
+  alice: {kind: laptop, label: Alice, color: coral, at: [856, 338], size: [170, 96]}
+  bob: {kind: laptop, label: Bob, color: sky, at: [856, 460], size: [170, 96]}
+  app: {kind: app, label: Deployed app, color: teal, at: [856, 588], size: [170, 80]}
+messages:
+  A: {color: coral, means: an order for Alice}
+  B: {color: sky, means: an order for Bob}
+  C: {color: teal, means: any other order}
+steps:
+  - title: Send
+    say: The shop sends three orders to the topic, exactly as it does without mirrord.
+    send: ["shop -> orders: A", "shop -> orders: B", "shop -> orders: C"]
+    point: {at: orders, side: right, say: Nothing changes for whoever sends, width: 20}
+  - title: Read
+    say: The mirrord operator reads the topic now. The deployed app does not, so no order can go missing on the way.
+    send: ["orders ~> operator: A", "orders ~> operator: B", "orders ~> operator: C"]
+    point: {at: operator, side: left, say: "I hold all three and check them one by one", width: 16, shift: [0, -110]}
+  - title: Alice
+    say: The first order matches Alice's filter. It goes to a topic made only for her, and her laptop picks it up.
+    send: ["operator ~> alice_topic: A", "+alice_topic ~> alice: A"]
+    point: {at: alice, side: top, say: "Her breakpoint is hit", late: true}
+    mark: {alice: ok}
+  - title: Bob
+    say: The second order matches Bob's filter, so it takes the same kind of path to his laptop.
+    send: ["operator ~> bob_topic: B", "+bob_topic ~> bob: B"]
+    point: {at: operator, side: left, say: "If both filters match, only one of them gets the order", width: 17, shift: [0, 60]}
+    mark: {bob: ok}
+  - title: The rest
+    say: The last order matches no filter. The deployed app handles it, so everyone else on the cluster notices nothing.
+    send: ["operator -> app_topic: C", "+app_topic -> app: C"]
+    mark: {alice: ok, bob: ok, app: ok}

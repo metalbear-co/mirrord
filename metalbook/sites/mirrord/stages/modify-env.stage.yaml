@@ -1,0 +1,41 @@
+# Drawn in place of modify-env.svg on "Preview Environments". It continues create-env.
+replaces: modify-env.svg
+like: create-env
+title: Add a service to the preview environment
+alt: You run mirrord preview start again with a new target, users-service, a container image and the env key of the existing preview. A second temporary pod, for users-service, joins the cars-service pod in the same preview environment. Requests with the env key go to the preview pods, and all others go to the deployed services.
+zones:
+  - {label: Your machine, box: [12, 14, 404, 644], color: ink}
+  - {label: Staging cluster, box: [462, 14, 506, 644], logo: k8s}
+  - {label: "Preview environment, one env key", box: [480, 392, 470, 200], color: coral, labelAt: [24, 188]}
+actors:
+  command: {label: Add a service to the preview, at: [214, 200], size: [380, 134], lines: ["mirrord preview start \\", "  --target deployment/users-service \\", "  --image <code-image> \\", "  --key <env-key>"]}
+  settings: null
+  output: {at: [214, 460], from: 2, lines: ["✓ preview session is ready", "* key: <env-key>", "* session:", "  deployment-users-service-<env-key>-<id>"]}
+  cars_preview: {from: 1}
+  users_preview: {kind: app, label: users-service, note: preview with your image, color: coral, at: [832, 470], size: [196, 104], from: 2}
+arrows:
+  command > settings: null
+  command > cars_preview: null
+  cars_preview > output: null
+  command > output: {from: 2}
+  command > users_preview: {sides: [right, bottom], via: [[439, 200], [439, 626], [832, 626]], from: 2, number: 0.3}
+  cars > cars_preview: {from: 1}
+  users > users_preview: {from: 2}
+messages:
+  B: {label: A, color: coral}
+steps:
+  - title: Same key
+    say: You run the same command with a new target, users-service, and the env key of the preview you already have.
+    point: {at: command, side: bottom, say: "The key ties both previews together", width: 40}
+  - title: Second pod
+    say: A temporary copy of users-service starts and joins the same environment. The CLI prints the same key and a new session.
+    send: ["command ~> users_preview: I", "+command ~> output: K"]
+    mark: {users_preview: ok}
+  - title: With the key
+    say: Requests that carry the env key go to the preview pods, not to the deployed services. Both pods form one isolated environment.
+    send: ["requests -> cars: A", "requests -> users: B", "+cars ~> cars_preview: A", "users ~> users_preview: B"]
+    mark: {cars_preview: ok, users_preview: ok}
+  - title: Without it
+    say: Requests without the env key reach the deployed services, as they did before.
+    send: ["requests -> cars: C", "requests -> users: D"]
+    mark: {cars: ok, users: ok, cars_preview: ok, users_preview: ok}

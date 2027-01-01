@@ -1,0 +1,44 @@
+# Drawn in place of mirrord-ci-diagram.svg on "CI/CD Integration".
+replaces: mirrord-ci-diagram.svg
+title: How mirrord ci works
+alt: A CI runner runs your tests and your microservice with mirrord. The tests send traffic to the service in the Kubernetes cluster, and the mirrord agent, a separate pod in the same network namespace, passes it to the microservice on the runner. Outgoing traffic, database access and file reads and writes of the microservice go through the agent, which reaches the other services and the database.
+view: steps
+size: [980, 580]
+zones:
+  - {label: CI runner, box: [14, 22, 266, 540], color: ink}
+  - {label: Kubernetes cluster, box: [368, 22, 598, 540], logo: k8s}
+  - {label: Same network namespace, box: [386, 62, 280, 484], color: teal}
+actors:
+  tests: {kind: service, icon: test, label: Tests, at: [147, 156], size: [140, 96]}
+  micro: {kind: app, label: Microservice, note: runs with mirrord, color: violet, at: [147, 414], size: [200, 124], k8s: false, chips: [-46, 18]}
+  target: {kind: app, label: Service pod (target), note: deployed container, color: teal, at: [526, 156], size: [212, 108], k8s: false, chips: [0, 18]}
+  agent: {kind: router, label: mirrord agent, note: "a pod on the same node", at: [526, 414], size: [252, 216], slots: 3}
+  services: {kind: service, icon: gear, label: Other services, at: [850, 264], size: [150, 100], stack: true, chips: [0, 64]}
+  database: {kind: database, label: Database, color: yellow, at: [850, 446], size: [144, 116]}
+arrows:
+  agent > micro: {shift: -30}
+  micro > agent: {shift: 34}
+  target > agent: {shift: -34}
+  agent > target: {shift: 34}
+messages:
+  T: {color: sky, means: test traffic}
+  O: {color: coral, means: a call to another service}
+  D: {color: yellow, means: database access}
+  F: {color: teal, means: a file read or write}
+steps:
+  - title: Test
+    say: The CI job starts your new code with mirrord and runs the tests. The tests call the service in the cluster as usual.
+    send: ["tests -> target: T"]
+  - title: Your code
+    say: The mirrord agent takes the test traffic that reaches the target and sends it to the microservice on the CI runner.
+    send: ["target ~> agent: T", "+agent ~> micro: T"]
+    point: {at: micro, side: top, say: "The tests check me, and nothing was deployed", width: 24, late: true}
+    mark: {micro: ok}
+  - title: Calls out
+    say: To answer, your code calls another service, uses the database and reads a file. mirrord sends all of it to the agent.
+    clear: [micro]
+    send: ["micro ~> agent: O", "micro ~> agent: D", "micro ~> agent: F"]
+  - title: In the cluster
+    say: The agent does this work next to the target, so your code reaches the same services, database and files as the deployed container.
+    send: ["agent ~> services: O", "agent ~> database: D", "agent ~> target: F"]
+    mark: {services: ok, database: ok}

@@ -1,0 +1,46 @@
+# Drawn in place of ai-sandbox-why.svg on the AI sandbox pages.
+replaces: ai-sandbox-why.svg
+title: Four AI agents and one staging, without and with mirrord
+alt: Without mirrord, AI agents in sandboxes take turns on staging or collide when their changes are deployed at the same time, so while the change of agent 1 is deployed, agents 2, 3 and 4 wait. With mirrord, all four agents test from their sandboxes against staging at the same time, and staging stays unchanged for everyone else.
+view: steps
+size: [980, 560]
+zones:
+  - {label: Without mirrord, box: [14, 16, 462, 528], color: ink}
+  - {label: With mirrord, box: [504, 16, 462, 528], color: violet}
+actors:
+  a1: {kind: service, icon: ai, label: Agent 1, note: sandbox, color: coral, at: [110, 122], size: [130, 98]}
+  a2: {kind: service, icon: ai, label: Agent 2, note: sandbox, color: sky, at: [110, 238], size: [130, 98]}
+  a3: {kind: service, icon: ai, label: Agent 3, note: sandbox, color: yellow, at: [110, 354], size: [130, 98]}
+  a4: {kind: service, icon: ai, label: Agent 4, note: sandbox, color: ink, at: [110, 470], size: [130, 98]}
+  staging1: {kind: app, label: Staging, note: shared by everyone, color: teal, at: [354, 296], size: [204, 124], chips: [-23, 20]}
+  b1: {kind: service, icon: ai, label: Agent 1, note: sandbox, color: coral, at: [600, 122], size: [130, 98]}
+  b2: {kind: service, icon: ai, label: Agent 2, note: sandbox, color: sky, at: [600, 238], size: [130, 98]}
+  b3: {kind: service, icon: ai, label: Agent 3, note: sandbox, color: yellow, at: [600, 354], size: [130, 98]}
+  b4: {kind: service, icon: ai, label: Agent 4, note: sandbox, color: ink, at: [600, 470], size: [130, 98]}
+  staging2: {kind: app, label: Staging, note: unchanged for others, color: teal, at: [844, 296], size: [204, 124], chips: [-69, 20]}
+arrows:
+  a2 > staging1: {via: [[209.5, 238], [209.5, 296]]}
+  b2 > staging2: {via: [[699.5, 238], [699.5, 296]]}
+  b3 > staging2: {via: [[699.5, 354], [699.5, 296]]}
+messages:
+  C1: {label: C, color: coral, means: a change that is deployed}
+  C2: {label: C, color: sky}
+  T1: {label: T, color: coral, means: a test against staging}
+  T2: {label: T, color: sky}
+  T3: {label: T, color: yellow}
+  T4: {label: T, color: ink}
+steps:
+  - title: Take turns
+    say: Without mirrord, agent 1 must deploy its change to staging to test it. The other agents wait for their turn.
+    send: ["a1 -> staging1: C1"]
+    mark: {a2: wait, a3: wait, a4: wait}
+    point: {at: staging1, side: bottom, say: "I run the change of agent 1 now", width: 20, late: true}
+  - title: Or collide
+    say: If agent 2 deploys at the same time, both changes are on staging at once and they collide.
+    send: ["a2 -> staging1: C2"]
+    mark: {staging1: no, a3: wait, a4: wait}
+  - title: All at once
+    say: With mirrord, each change runs in its own sandbox. All four agents test against staging at the same time.
+    send: ["b1 ~> staging2: T1", "b2 ~> staging2: T2", "b3 ~> staging2: T3", "b4 ~> staging2: T4"]
+    point: {at: staging2, side: bottom, say: "Nothing was deployed, so I stay the same for others", width: 26, late: true}
+    mark: {staging1: no, b1: ok, b2: ok, b3: ok, b4: ok}

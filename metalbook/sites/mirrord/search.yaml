@@ -1,0 +1,126 @@
+# What Google and shared links show for a page, when the page's own title or description says too little on its own.
+# The page itself keeps its title. "title" gets " | mirrord Docs" behind it. Good: title up to 50 characters, description 70 to 160.
+/changelog: {title: mirrord Operator Changelog, description: "Every release of the mirrord operator, the part of mirrord for Teams that runs in your cluster, with what was added, changed and fixed."}
+/changelog/mirrord: {title: mirrord CLI Changelog, description: "Every release of the open source mirrord CLI and agent, with what was added, changed and fixed in each version."}
+/changelog/mirrord-vscode: {title: mirrord for VS Code Changelog, description: "Every release of the mirrord extension for VS Code, with what was added, changed and fixed in each version."}
+/changelog/mirrord-intellij: {title: mirrord for JetBrains IDEs Changelog, description: "Every release of the mirrord plugin for IntelliJ and other JetBrains IDEs, with what was added, changed and fixed."}
+/changelog/whats-new: {title: What's New in mirrord, description: "The newest releases of the mirrord operator, CLI, VS Code extension and JetBrains plugin in one list, newest first."}
+/config: {title: Configure mirrord with mirrord.json}
+/config/options: {title: mirrord Configuration Options (mirrord.json)}
+/contributing: {title: Contributing to mirrord}
+/faq/comparisons: {title: "mirrord vs Telepresence, Signadot, Okteto and Tilt"}
+/faq/limitations: {title: mirrord Limitations and Supported Platforms}
+/faq/troubleshooting: {title: Troubleshooting mirrord}
+/faq/troubleshooting/collecting-logs: {title: Collecting mirrord Logs}
+/faq/troubleshooting/common-issues: {title: Common mirrord Issues and Fixes}
+/faq/troubleshooting/utilities: {title: Troubleshooting Tools for mirrord}
+/getting-started/plans: {title: "mirrord Features by Plan: Open Source, Team, Enterprise"}
+/getting-started/quick-start: {title: mirrord Quick Start}
+/guides/ai-coding-agents/cloud-agents: {description: "Let cloud coding agents such as Cursor, Codex and Devin run and test their changes against your staging Kubernetes cluster with mirrord."}
+/guides/ai-coding-agents/factory: {title: Test Factory Droid Changes Against Staging, description: "Set up Factory Droids to run the code they write against the real services in your staging Kubernetes cluster with mirrord."}
+/guides/ai-guides/running-ai-agents-with-mirrord: {title: Let AI Agents Test Their Own Changes, description: "Set up an AI coding agent that runs your end-to-end tests against your Kubernetes cluster after every change, using mirrord and an AGENTS.md file."}
+/guides/ai-guides/setting-up-mirrord-for-ai-tools: {title: "mirrord with Cursor, Claude Code and Copilot", description: "Set up mirrord for Cursor, Claude Code, GitHub Copilot, Codex and Windsurf, so the code they write runs against your Kubernetes cluster."}
+/guides/ai-guides/testing-ai-generated-code: {description: "Run code that an AI wrote as a local process against your real Kubernetes cluster with mirrord, and find problems before you deploy it."}
+/guides/ci-and-preview-environments/gitlab-ci: {title: Kubernetes Tests in GitLab CI with mirrord}
+/guides/ci-and-preview-environments/jenkins: {title: Kubernetes Tests in Jenkins with mirrord}
+/guides/end-to-end-tests/cypress: {title: Cypress Tests Against Kubernetes}
+/guides/end-to-end-tests/playwright: {title: Playwright Tests Against Kubernetes}
+/guides/language-guides/how-to-debug-a-dotnet-microservice: {description: "Debug a .NET microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-go-microservice: {description: "Debug a Go microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-java-microservice: {description: "Debug a Java microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-kotlin-microservice: {description: "Debug a Kotlin microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-nodejs-microservice: {description: "Debug a Node.js microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-php-microservice: {description: "Debug a PHP microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-python-microservice: {description: "Debug a Python microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/language-guides/how-to-debug-a-ruby-microservice: {description: "Debug a Ruby microservice on your machine with breakpoints while it uses the real traffic and services of your Kubernetes cluster, with mirrord."}
+/guides/queue-guides/how-to-debug-kafka-consumers: {description: "Debug a Kafka consumer on your machine with real messages from your Kubernetes cluster, without taking them from your teammates, with mirrord."}
+/guides/queue-guides/how-to-debug-sqs-consumers: {description: "Debug an Amazon SQS consumer on your machine with real messages from your Kubernetes cluster, without taking them from your teammates, with mirrord."}
+/guides/queue-guides/how-to-test-azure-service-bus-consumers: {title: Test Azure Service Bus Consumers in Kubernetes}
+/guides/queue-guides/how-to-test-bullmq-workers: {title: Test BullMQ Workers in Kubernetes}
+/guides/queue-guides/how-to-test-gcp-pubsub-consumers: {title: Test Google Pub/Sub Consumers in Kubernetes}
+/guides/queue-guides/how-to-test-nats-consumers: {title: Test NATS Consumers in Kubernetes}
+/guides/queue-guides/how-to-test-rabbitmq-consumers: {title: Test RabbitMQ Consumers in Kubernetes}
+/guides/queue-guides/how-to-test-redis-pubsub-consumers: {title: Test Redis Pub/Sub Consumers in Kubernetes}
+/guides/queue-guides/how-to-test-temporal-workers: {title: Test Temporal Workers in Kubernetes}
+/ide-extensions/intellij: {title: mirrord for IntelliJ and JetBrains IDEs}
+/ide-extensions/vscode: {title: mirrord for VS Code}
+/managing-mirrord/admin-dashboard: {title: mirrord Admin Dashboard}
+/managing-mirrord/admin-dashboard/cloud: {title: Set Up the mirrord Cloud Dashboard}
+/managing-mirrord/admin-dashboard/topology: {title: Service Topology in the mirrord Dashboard}
+/managing-mirrord/admin-dashboard/usage-api: {title: mirrord Usage API}
+/managing-mirrord/air-gapped: {title: mirrord in Air-Gapped Clusters}
+/managing-mirrord/high-availability: {title: High Availability for the mirrord Operator}
+/managing-mirrord/jira-integration: {title: mirrord Jira Integration}
+/managing-mirrord/license-server: {title: mirrord License Server}
+/managing-mirrord/licensing: {title: mirrord Licensing and Seats}
+/managing-mirrord/monitoring: {title: Monitoring the mirrord Operator}
+/managing-mirrord/scalability: {title: Scaling the mirrord Operator}
+/managing-mirrord/security: {title: mirrord Security and Access Control}
+/managing-mirrord/sso: {title: Single Sign-On (SSO) for mirrord}
+/managing-mirrord/versioning: {title: mirrord Versions and Compatibility}
+/reference/architecture: {title: How mirrord Works (Architecture)}
+/reference/cli: {title: mirrord CLI Reference}
+/reference/cli/global-configuration: {title: mirrord CLI Global Configuration, description: "Set and remove mirrord CLI defaults for your user in ~/.mirrord/mirrord.json, so you do not repeat them in every project's config file."}
+/reference/operator: {title: mirrord Operator for Kubernetes}
+/reference/targets: {title: "mirrord Targets: Pods, Deployments and More"}
+/reference/traffic: {title: Network Traffic in mirrord}
+/reference/wsl: {title: mirrord on WSL (Deprecated)}
+/sharing-the-cluster/db-branching: {title: Database Branching for Kubernetes}
+/sharing-the-cluster/db-branching/clickhouse: {title: ClickHouse Database Branching}
+/sharing-the-cluster/db-branching/cockroachdb: {title: CockroachDB Database Branching}
+/sharing-the-cluster/db-branching/dynamodb: {title: DynamoDB Database Branching}
+/sharing-the-cluster/db-branching/generic: {title: Branch Any Database with Your Own Image}
+/sharing-the-cluster/db-branching/mariadb: {title: MariaDB Database Branching}
+/sharing-the-cluster/db-branching/mongodb: {title: MongoDB Database Branching}
+/sharing-the-cluster/db-branching/more: {title: More on Database Branching, description: "Ways to find the source database, IAM authentication, schema migrations, and commands to list and delete the database branches that mirrord creates."}
+/sharing-the-cluster/db-branching/more/connection: {title: Database Branching Connection Modes}
+/sharing-the-cluster/db-branching/more/iam-authentication: {title: IAM Authentication for Database Branches}
+/sharing-the-cluster/db-branching/more/management: {title: List and Delete Database Branches}
+/sharing-the-cluster/db-branching/more/migrations: {title: Schema Migrations on Database Branches}
+/sharing-the-cluster/db-branching/mssql: {title: SQL Server (MSSQL) Database Branching}
+/sharing-the-cluster/db-branching/mysql: {title: MySQL Database Branching}
+/sharing-the-cluster/db-branching/postgresql: {title: PostgreSQL Database Branching}
+/sharing-the-cluster/db-branching/redis: {title: Redis Branching}
+/sharing-the-cluster/db-branching/s3: {title: S3 Bucket Branching}
+/sharing-the-cluster/db-branching/spanner: {title: Google Spanner Database Branching}
+/sharing-the-cluster/db-branching/turbopuffer: {title: turbopuffer Namespace Branching}
+/sharing-the-cluster/header-propagation: {title: Header Propagation Between Microservices}
+/sharing-the-cluster/policies: {title: mirrord Policies}
+/sharing-the-cluster/profiles: {title: mirrord Profiles}
+/sharing-the-cluster/queue-splitting: {title: Queue Splitting for Shared Clusters}
+/sharing-the-cluster/queue-splitting/azure-service-bus: {title: Azure Service Bus Queue Splitting, description: "Split an Azure Service Bus queue or topic so your local app gets only the messages that match your filter, while the deployed app gets the rest."}
+/sharing-the-cluster/queue-splitting/bullmq: {title: BullMQ Queue Splitting, description: "Split a BullMQ queue so your local worker gets only the jobs that match your filter, while the deployed worker keeps processing the rest."}
+/sharing-the-cluster/queue-splitting/gcp-pubsub: {title: Google Cloud Pub/Sub Queue Splitting, description: "Split a Google Cloud Pub/Sub subscription so your local app gets only the messages that match your filter, while the deployed app gets the rest."}
+/sharing-the-cluster/queue-splitting/kafka: {title: Kafka Queue Splitting, description: "Split a Kafka topic so your local consumer gets only the messages that match your filter, while the deployed consumer keeps reading the rest."}
+/sharing-the-cluster/queue-splitting/more: {title: More on Queue Splitting, description: "See which queue splits are active in your cluster, and move older setups to MirrordSplitConfig, the one resource that configures every queue service."}
+/sharing-the-cluster/queue-splitting/more/migrating-to-mirrordsplitconfig: {description: "Move your queue splitting setup from the older resource of each queue service to MirrordSplitConfig, the one resource that covers all of them."}
+/sharing-the-cluster/queue-splitting/nats: {title: NATS Queue Splitting, description: "Split a NATS JetStream stream or core NATS subject so your local app gets only the messages that match your filter, while the deployed app gets the rest."}
+/sharing-the-cluster/queue-splitting/rabbitmq: {title: RabbitMQ Queue Splitting, description: "Split a RabbitMQ queue so your local consumer gets only the messages that match your filter, while the deployed consumer keeps reading the rest."}
+/sharing-the-cluster/queue-splitting/redis-pubsub: {title: Redis Pub/Sub Splitting, description: "Split a Redis Pub/Sub channel so your local app gets only the messages that match your filter, while the deployed app keeps getting the rest."}
+/sharing-the-cluster/queue-splitting/sqs: {title: Amazon SQS Queue Splitting, description: "Split an Amazon SQS queue so your local consumer gets only the messages that match your filter, while the deployed consumer keeps reading the rest."}
+/sharing-the-cluster/queue-splitting/status: {description: "See which queue splits are active in your cluster, who started them, and which filters they use, with the mirrord queues command or the queuesplits API."}
+/sharing-the-cluster/queue-splitting/temporal: {title: Temporal Task Queue Splitting, description: "Split a Temporal task queue so your local worker gets only the tasks that match your filter, while the deployed worker keeps running the rest."}
+/sharing-the-cluster/sessions: {title: Managing mirrord Sessions}
+/use-cases/chaos-testing: {title: Chaos Testing with mirrord}
+/use-cases/local-development: {title: Remote-Local (Remocal) Kubernetes Development}
+/use-cases/mirrord-for-ci: {title: Run CI Tests Against a Shared Staging Cluster}
+/use-cases/preview-environments: {title: Kubernetes Preview Environments}
+/use-cases/using-mirrord-with-ai/agent-started-trials: {title: mirrord Trials Started by AI Agents}
+/use-cases/using-mirrord-with-ai/sandboxes: {description: "Let AI agents in sandboxes such as E2B, Modal and Daytona run the code they write against the real services in your staging cluster with mirrord."}
+/use-cases/using-mirrord-with-ai/the-meta-prompt: {description: "Instructions you can give an AI coding agent so it runs its changes with mirrord against a real environment, and repeats until they work."}
+/using-mirrord/beyond-kubernetes: {title: "mirrord Beyond Kubernetes: ECS and More"}
+/using-mirrord/beyond-kubernetes/aws-batch: {title: Run mirrord with AWS Batch}
+/using-mirrord/beyond-kubernetes/cloudflare-containers: {title: Run mirrord with Cloudflare Containers}
+/using-mirrord/beyond-kubernetes/ecs: {title: Run mirrord with Amazon ECS}
+/using-mirrord/beyond-kubernetes/ecs/ecs-metalbear-cloud: {description: "Connect an Amazon ECS task to the MetalBear Cloud sessions-manager, so developers can run the service on their laptops with mirrord."}
+/using-mirrord/beyond-kubernetes/ecs/ecs-operator-hosted: {description: "Connect an Amazon ECS task to the sessions-manager that the mirrord operator hosts, so developers can run the service on their laptops."}
+/using-mirrord/beyond-kubernetes/ecs/ecs-sample-app: {description: "Deploy a sample service to Amazon ECS with Terraform, then run it on your laptop with mirrord, with real requests and a private RDS database."}
+/using-mirrord/connecting-tools/postman: {title: Send Postman Requests into Your Cluster}
+/using-mirrord/connecting-tools/web-browsing: {title: Browse Cluster Services from Your Browser}
+/using-mirrord/incoming-traffic: {title: Mirror and Steal Incoming Traffic}
+/using-mirrord/local-container: {title: Run Local Containers with mirrord}
+/using-mirrord/local-ui: {title: mirrord Local UI}
+/using-mirrord/multi-cluster/multi-cluster-setup: {title: mirrord Multi-Cluster Setup}
+/using-mirrord/outgoing-traffic: {title: Outgoing Traffic with mirrord}
+/using-mirrord/port-forwarding: {title: Kubernetes Port Forwarding with mirrord}
+/using-mirrord/replay: {title: Replay Captured Requests with mirrord}

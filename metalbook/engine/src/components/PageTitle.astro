@@ -1,0 +1,67 @@
+---
+import nav from '../generated/nav.json';
+import latest from '../generated/latest.json';
+import { NEXT } from '../../lib/versions.mjs';
+import { address } from '../nav';
+
+const { entry } = Astro.locals.starlightRoute;
+const mb = entry.data.mb ?? { trail: [], tags: [], versions: [] };
+const section = nav.find((one) => one.id === mb.section);
+const PLANS = { oss: 'Open source', 'open source': 'Open source', team: 'Team', teams: 'Team', enterprise: 'Enterprise' };
+const tags = mb.tags.map((tag) => String(tag).toLowerCase());
+// The label names the smallest plan that has the feature.
+const plan = mb.product || tags.some((tag) => tag === 'oss' || tag === 'open source') ? null : tags.includes('team') || tags.includes('teams') ? 'team' : tags.includes('enterprise') ? 'enterprise' : null;
+
+// One row per product and version, with every place on the page that mentions it.
+const rows = new Map();
+for (const item of mb.versions ?? []) {
+	const key = `${item.product} ${item.version}`;
+	const row = rows.get(key) ?? { ...item, places: new Map() };
+	row.places.set(item.heading ?? '_top', item.section ?? 'Introduction');
+	rows.set(key, row);
+}
+const number = (version) => version.split('.').reduce((sum, part) => sum * 1000 + Number(part), 0);
+const list = [...rows.values()].sort((a, b) => a.product.localeCompare(b.product) || number(b.version) - number(a.version));
+const products = [...new Set(list.map((row) => row.product))].map((id) => ({ id, label: latest[id].label, count: list.filter((row) => row.product === id).length }));
+const markdown = `${address(mb.path || '/index')}.md`;
+---
+
+<div class="mb-title">
+	<nav class="mb-trail" aria-label="Breadcrumb">
+		{mb.trail.map((name, index) => (index === 0 && section ? <a href={address(section.path)}>{name}</a> : <span>{name}</span>))}
+		{(mb.crumbs ?? []).filter((one) => one.path !== section?.path).map((one) => <a href={address(one.path)}>{one.name}</a>)}
+	</nav>
+	<div class="mb-title-row">
+		<h1 id="_top">{entry.data.title}</h1>
+		{plan && <a class={`mb-plan mb-plan-${plan}`} href={`${address('/getting-started/plans')}?plan=${plan}`}>{PLANS[plan]}{plan === 'team' ? ' and up' : ' plan'}</a>}
+	</div>
+	{entry.data.description && !entry.data.description.endsWith('...') && <p class="mb-lead">{entry.data.description}</p>}
+	<div class="mb-tools" data-pagefind-ignore>
+		<button type="button" data-copy={markdown}>Copy page</button>
+		<a href={markdown}>View as Markdown</a>
+		<button type="button" data-ask="https://claude.ai/new?q=">Ask Claude</button>
+		<button type="button" data-ask="https://chatgpt.com/?q=">Ask ChatGPT</button>
+	</div>
+	{list.length > 0 && (
+		<details class="mb-needs" data-pagefind-ignore>
+			<summary>
+				<strong>Versions on this page</strong>
+				{products.map((product) => <span class="mb-product" data-product={product.id}>{product.label} <b>{product.count}</b></span>)}
+			</summary>
+			<table>
+				<thead><tr><th>Version</th><th>Released</th><th>Where it matters</th></tr></thead>
+				<tbody>
+					{list.map((row) => (
+						<tr data-product={row.product} data-version={row.version}>
+							<td>{latest[row.product].label} {row.version === NEXT ? 'next release' : <code>{row.version}</code>}</td>
+							<td>{row.waiting ? <span class="mb-next-tag">Not released yet</span> : new Date(row.date).toISOString().slice(0, 10)}</td>
+							<td>{[...row.places].map(([id, name], index) => <>{index > 0 && ', '}<a href={`#${id}`}>{name}</a></>)}</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</details>
+	)}
+	<span hidden data-pagefind-filter="Section">{section?.label}</span>
+	<span hidden data-pagefind-meta={`trail:${mb.trail.join(' / ') || section?.label || ''}`}></span>
+</div>

@@ -1,0 +1,51 @@
+# Drawn in place of multi-cluster-architecture.svg on the multi-cluster page.
+replaces: multi-cluster-architecture.svg
+title: One session that covers every cluster
+alt: The mirrord CLI on your machine opens one connection to the operator of the Primary cluster, which holds the parent session. That operator creates a child session in workload clusters A and B, where agents catch the traffic of your pods and send it back through the Primary to your local application. Cluster B is also the Default cluster, which alone answers stateful operations such as environment variables.
+view: steps
+size: [980, 640]
+zones:
+  - {label: Primary, box: [262, 176, 262, 292], logo: k8s}
+  - {label: Workload cluster A, box: [566, 20, 398, 290], logo: k8s}
+  - {label: "Workload cluster B, also the Default", box: [566, 332, 398, 290], logo: k8s, color: yellow}
+actors:
+  laptop: {kind: laptop, label: Your app, color: violet, at: [118, 324], size: [180, 124], note: started by the mirrord CLI, chips: [44, 22]}
+  primary: {kind: router, label: mirrord operator, note: coordinates all clusters, at: [393, 336], size: [236, 232], slots: 2, rules: [{y: 404, text: Parent session, color: violet, code: false}]}
+  operator_a: {kind: service, icon: gear, label: mirrord operator, note: runs the child session, color: violet, at: [765, 114], size: [348, 106], chips: [66, -19]}
+  agent_a: {kind: service, icon: gate, label: agent, color: violet, at: [662, 246], size: [140, 88], from: 2, chips: [52, -26]}
+  pods_a: {kind: app, label: Your pods, color: teal, at: [864, 246], size: [150, 88], k8s: false, chips: [0, 10]}
+  agent_b: {kind: service, icon: gate, label: agent, color: violet, at: [662, 424], size: [140, 88], from: 2, chips: [52, -26]}
+  pods_b: {kind: app, label: Your pods, color: teal, at: [864, 424], size: [150, 88], k8s: false, chips: [0, 10]}
+  operator_b: {kind: service, icon: gear, label: mirrord operator, note: runs the child session, color: violet, at: [765, 556], size: [348, 106], chips: [66, -19]}
+arrows:
+  laptop > primary: {shift: 30}
+  primary > laptop: {shift: -30}
+  primary > operator_a: {sides: [top, left]}
+  primary > operator_b: {sides: [bottom, left]}
+messages:
+  P: {label: run, color: violet, means: your mirrord exec command}
+  CA: {label: child, color: violet, means: a child session}
+  CB: {label: child, color: violet}
+  GA: {label: GET, color: sky, means: a request from a customer}
+  GB: {label: GET, color: sky}
+  E: {label: env?, color: yellow, means: a question about variables}
+steps:
+  - title: Connect
+    say: You run mirrord exec as usual. The CLI opens one connection to the operator of the Primary cluster, which starts a parent session.
+    send: ["laptop ~> primary: P"]
+    point: {at: primary, side: bottom, say: "My cluster can run workloads too, or only manage the others", width: 32}
+  - title: Child sessions
+    clear: [primary]
+    say: The Primary creates a child session in every workload cluster that has your target. Each operator there starts an agent.
+    send: ["primary ~> operator_a: CA", "primary ~> operator_b: CB"]
+  - title: Traffic
+    clear: [operator_a, operator_b]
+    say: The agents catch requests that reach your pods, in any cluster. The traffic flows back through the Primary to your app.
+    send: ["pods_a ~> agent_a: GA", "pods_b ~> agent_b: GB", "+agent_a ~> primary: GA", "agent_b ~> primary: GB", "+primary ~> laptop: GA", "primary ~> laptop: GB"]
+    mark: {laptop: ok}
+  - title: One answer
+    clear: [laptop]
+    say: Environment variables, files, DNS, outgoing traffic and database branches come from the Default cluster only.
+    send: ["laptop ~> primary: E", "+primary ~> operator_b: E"]
+    point: {at: laptop, side: top, say: "One answer, not one per cluster", width: 18}
+    mark: {operator_b: ok}

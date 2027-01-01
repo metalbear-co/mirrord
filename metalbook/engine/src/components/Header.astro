@@ -1,0 +1,40 @@
+---
+import config from '../generated/nav.json';
+import latest from '../generated/latest.json';
+import { site } from '../../lib/site.mjs';
+import { address } from '../nav';
+import Search from 'virtual:starlight/components/Search';
+import SiteTitle from 'virtual:starlight/components/SiteTitle';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+
+const current = Astro.locals.starlightRoute.entry.data.mb?.section;
+const picker = site.picker.map((id) => ({ id, short: site.products.find((one) => one.id === id).short, ...latest[id] }));
+---
+
+<div class="mb-top">
+	<SiteTitle />
+	<div class="mb-search print:hidden"><Search /></div>
+	<div class="mb-actions print:hidden">
+		<button type="button" class="mb-version-button" popovertarget="mb-versions" aria-label="Choose your versions">
+			<span class="mb-version-label">Latest versions</span>
+			<svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2"></path></svg>
+		</button>
+		<nav class="mb-links" aria-label="More">{site.links.map((link) => <a href={link.href}>{link.label}</a>)}</nav>
+		<ThemeSelect />
+	</div>
+</div>
+<nav class="mb-sections print:hidden" aria-label="Sections">
+	{config.map((section) => <a href={address(section.path)} aria-current={section.id === current ? 'true' : undefined}>{section.label}</a>)}
+</nav>
+
+<div id="mb-versions" class="mb-versions" popover>
+	<h2>Which versions do you run?</h2>
+	<p>Pages then show only what works with them. What needs a newer version folds away, and one click opens it.</p>
+	{picker.map((product) => (
+		<label>
+			{product.label}
+			<select data-product={product.id} data-label={product.short ?? product.label}><option value="">Latest ({product.latest})</option></select>
+		</label>
+	))}
+	<button type="button" class="mb-reset">Back to latest</button>
+</div>

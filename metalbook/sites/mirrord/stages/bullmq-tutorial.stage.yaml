@@ -1,0 +1,45 @@
+# Drawn in place of bullmq-tutorial.svg on the BullMQ guide.
+replaces: bullmq-tutorial.svg
+title: How one BullMQ queue is split
+alt: A producer adds job IDs to the wait list bull:orders:wait in Redis, and the data of each job is in a hash next to it. The BullMQ forwarder of the mirrord operator takes each ID, reads the job data and looks for mirrord-session=<key>. A job with mirrord-session=alice goes to the queue of Alice's session, and every other job goes to the main queue of the deployed bullmq-worker.
+view: steps
+size: [1000, 560]
+zones:
+  - {label: Redis, box: [14, 152, 262, 350], color: yellow}
+actors:
+  sender: {kind: service, icon: box, label: Producer, note: adds jobs, at: [145, 72], size: [150, 100]}
+  source: {kind: queue, label: "bull:orders:wait", at: [145, 262], size: [226, 62], slots: 4}
+  hash: {kind: card, label: "bull:orders:<jobId>", color: yellow, at: [145, 420], size: [232, 104], lines: ['data: {"baggage":', '"mirrord-session=alice"}']}
+  operator: {kind: router, label: mirrord operator, note: BullMQ forwarder, at: [447, 280], size: [264, 512], slots: 3, rules: [{y: 250, text: "mirrord-session=alice", color: coral, message: A}, {y: 476, text: no match, color: teal, message: C, code: false}]}
+  a_tmp: {kind: queue, label: for Alice, note: temporary, color: coral, temporary: true, at: [697, 250], size: [132, 60], slots: 2}
+  c_tmp: {kind: queue, label: main, note: temporary, color: teal, temporary: true, at: [697, 476], size: [132, 60], slots: 2}
+  alice: {kind: laptop, label: Alice, note: mirrord up --key alice, code: true, color: coral, at: [890, 240], size: [156, 100]}
+  app: {kind: app, label: Deployed worker, note: bullmq-worker, color: teal, at: [894, 476], size: [172, 104], chips: [0, 28]}
+arrows:
+  sender > source: {shift: 58}
+messages:
+  A: {color: coral, means: the ID of a job for Alice}
+  C: {color: teal, means: the ID of any other job}
+  D: {color: yellow, means: the data of the jobs}
+steps:
+  - title: Add
+    say: The producer adds two jobs. Redis keeps their IDs in a wait list and the data of each job in a hash.
+    send: ["sender -> source: A", "sender -> source: C"]
+  - title: Take
+    say: The forwarder in the mirrord operator takes each job ID from the wait list with the Redis command BLMOVE.
+    send: ["source ~> operator: A", "source ~> operator: C"]
+  - title: Look up
+    say: An ID says nothing about its owner. The forwarder reads the job with HGETALL and looks in the data for mirrord-session=<key>.
+    send: ["hash ~> operator: D"]
+    point: {at: operator, side: right, say: "I look inside the JSON of the data field", width: 24, shift: [0, -170]}
+  - title: Match
+    say: The first job has Alice's key in its data. It goes to the queue of her session, and her local worker reads it.
+    send: ["operator ~> a_tmp: A", "+a_tmp ~> alice: A"]
+    point: {at: a_tmp, side: top, say: "bull:mirrord-tmp-<random> -orders:wait", width: 26}
+    mark: {alice: ok}
+  - title: The rest
+    say: The other job has no match, so it goes to the main queue, which the deployed worker reads now.
+    clear: [operator]
+    send: ["operator -> c_tmp: C", "+c_tmp -> app: C"]
+    point: {at: c_tmp, side: top, say: "bull:mirrord-tmp-<random> -main-orders:wait", width: 26}
+    mark: {alice: ok, app: ok}

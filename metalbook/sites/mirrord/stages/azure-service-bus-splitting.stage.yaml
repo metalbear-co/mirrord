@@ -1,0 +1,52 @@
+# Drawn in place of azure-service-bus-splitting.svg on the Azure Service Bus page.
+replaces: azure-service-bus-splitting.svg
+title: Every message passes the topic twice
+alt: A producer publishes messages to an Azure Service Bus topic. In pass 1, a temporary subscription captures the messages that have no route, and the mirrord forwarder checks each one against the filters, writes a route on it and publishes it to the same topic again. In pass 2, subscription rules deliver the marked copies. Matches go to Alice's session subscription and her laptop, and everything else goes to the app's own subscription and the deployed app.
+view: steps
+size: [980, 660]
+zones:
+  - {label: "Pass 1: read and mark", box: [14, 160, 410, 484], color: violet}
+  - {label: "Pass 2: deliver", box: [490, 160, 476, 484], color: ink}
+actors:
+  shop: {kind: service, icon: box, label: Producer, note: sends messages, at: [84, 84], size: [136, 104]}
+  topic: {kind: queue, label: test-topic, note: your topic, at: [324, 92], size: [240, 62], slots: 4}
+  ingest: {kind: queue, label: mirrord-ingest-*, color: violet, temporary: true, at: [164, 276], size: [260, 60], slots: 3}
+  forwarder: {kind: router, label: mirrord forwarder, note: "filters by header regex, or jq on the body", at: [219, 490], size: [374, 262], slots: 3, rules: [{y: 526, text: "tenant=test: route = <id>", color: coral, message: M1 M3}, {y: 580, text: "all others: route = main", color: teal, message: M2}]}
+  session: {kind: queue, label: mirrord-s-*, note: "route = <id>", color: coral, temporary: true, at: [604, 298], size: [184, 60], slots: 3}
+  sub: {kind: queue, label: test-sub, note: "route = 'main'", at: [604, 510], size: [184, 60], slots: 3}
+  alice: {kind: laptop, label: Alice, color: coral, at: [862, 292], size: [150, 104], note: runs mirrord exec}
+  app: {kind: app, label: Deployed app, note: in production, color: teal, at: [862, 510], size: [160, 108], chips: [0, 18]}
+arrows:
+  topic > ingest: {shift: 86}
+  forwarder > topic: {shift: 56}
+  topic > session: {sides: [right, left], via: [[466, 92], [466, 298]], number: 0.5}
+  topic > sub: {sides: [right, left], via: [[466, 92], [466, 510]], number: 0.75}
+messages:
+  R1: {label: "1", color: ink, means: a message with no route yet}
+  R2: {label: "2", color: ink}
+  R3: {label: "3", color: ink}
+  M1: {label: "1", color: coral, means: "a copy with Alice's route"}
+  M2: {label: "2", color: teal, means: a copy with the route main}
+  M3: {label: "3", color: coral}
+steps:
+  - title: Publish
+    say: The producer sends three messages to the topic. None of them has a route yet.
+    send: ["shop -> topic: R1", "shop -> topic: R2", "shop -> topic: R3"]
+    point: {at: topic, side: right, say: "1 and 3 have tenant=test, 2 has tenant=other", width: 26}
+  - title: Capture
+    say: A temporary subscription takes only messages without a route (its rule is route IS NULL). The mirrord operator reads them from there.
+    send: ["topic ~> ingest: R1", "topic ~> ingest: R2", "topic ~> ingest: R3", "+ingest ~> forwarder: R1", "ingest ~> forwarder: R2", "ingest ~> forwarder: R3"]
+  - title: Mark
+    clear: [forwarder]
+    say: The forwarder checks the filters and stamps a route on each message, in the property mirrord_route. Then it publishes them to the same topic.
+    send: ["forwarder ~> topic: M1", "forwarder ~> topic: M2", "forwarder ~> topic: M3"]
+    point: {at: topic, side: right, say: "Same topic, but now every message has a route", width: 26, late: true}
+  - title: Alice
+    say: Alice's session has its own subscription. Its rule keeps only copies with her route, so her laptop gets both matches.
+    send: ["topic ~> session: M1", "topic ~> session: M3", "+session ~> alice: M1", "session ~> alice: M3"]
+    mark: {alice: ok}
+  - title: The rest
+    say: The app's own subscription keeps only copies with the route main. The deployed app reads it as before.
+    send: ["topic -> sub: M2", "+sub -> app: M2"]
+    point: {at: app, side: bottom, say: "I was not changed or restarted", width: 34, shift: [-40, 0], late: true}
+    mark: {alice: ok, app: ok}

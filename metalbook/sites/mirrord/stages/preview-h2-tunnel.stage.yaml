@@ -1,0 +1,33 @@
+# The second half of preview-h2.svg: the path of one database query.
+replaces: preview-h2.svg
+title: How a replica reaches the branch database
+alt: The app container in a replica pod connects to a sidecar on 127.0.0.1. The sidecar connects to the tunnel gateway of its own cluster's operator over mTLS. The query travels to the Primary on a connection that the Primary opened through the member cluster's API server. The Primary authorizes it and port-forwards to the branch database pod through the Default cluster's API server.
+view: full
+size: [980, 340]
+zones:
+  - {label: Member cluster, box: [18, 80, 506, 236], logo: k8s}
+  - {label: Default, box: [796, 80, 166, 236], logo: k8s}
+actors:
+  app: {kind: app, label: App, note: replica pod, color: coral, at: [94, 208], size: [120, 112], k8s: false, chips: [0, 12]}
+  sidecar: {kind: service, icon: key, label: DB sidecar, note: same pod, color: coral, at: [268, 208], size: [120, 112], chips: [0, 72]}
+  gateway: {kind: service, icon: gate, label: Gateway, note: "operator, :4980", color: violet, at: [440, 208], size: [120, 112], chips: [0, 72]}
+  primary: {kind: router, label: Primary, note: mirrord operator, at: [660, 208], size: [184, 152], slots: 1}
+  branch: {kind: database, label: Branch DB, color: yellow, at: [879, 208], size: [118, 120]}
+messages:
+  Q: {label: SQL, color: yellow, means: one database query, start: app}
+steps:
+  - title: Sidecar
+    say: The app connects to 127.0.0.1 on the branch port, as if the database ran next to it. A sidecar in the same pod listens there.
+    send: ["app ~> sidecar: Q"]
+  - title: Gateway
+    say: The sidecar connects to the tunnel gateway of its own cluster's operator over mTLS. Its first message names the branch, and its certificate says which pod is asking.
+    send: ["sidecar ~> gateway: Q"]
+    point: {at: sidecar, side: top, say: I hold the certificate, width: 24, shift: [44, 0]}
+  - title: Tunnel
+    say: The query is one HTTP/2 stream on a connection that the Primary opened earlier, through the member cluster's API server.
+    send: ["gateway ~> primary: Q"]
+    point: {at: primary, side: top, say: "I dialed in, so the member cluster holds no cluster credential", width: 32}
+  - title: Database
+    say: The Primary checks that this pod may use this branch. Then it port-forwards through the Default cluster's API server to the database pod, which has no Service of its own.
+    send: ["primary ~> branch: Q"]
+    mark: {branch: ok}

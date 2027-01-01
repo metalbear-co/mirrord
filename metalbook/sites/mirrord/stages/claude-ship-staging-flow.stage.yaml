@@ -1,0 +1,42 @@
+# Drawn in place of claude-ship-staging-flow.svg on the Claude Ship guide.
+like: devin-staging-flow
+replaces: claude-ship-staging-flow.svg
+title: How the mirrord check tests a pull request
+alt: A workflow on the GitHub Actions runner starts orders and shipping from the pull request with mirrord up --key KEY, then sends a test request with the header baggage mirrord-session=KEY through a port forward or ingress. The mirrord agent and operator send requests and messages with the key to the services on the runner, and all other requests to the deployed service. Outgoing calls reach the real APIs, queues and databases. The result goes to the pull request, where PR Steward fixes a failure and the check runs again.
+size: [980, 640]
+zones:
+  - {label: GitHub Actions runner, box: [14, 24, 280, 430], color: ink}
+  - {label: Staging cluster, box: [356, 24, 610, 598], color: violet, logo: k8s}
+actors:
+  driver: {icon: gear, label: Workflow, note: runs the test}
+  service: {label: "orders, shipping", note: from the pull request}
+  gate: {label: Port forward, note: or ingress, size: [200, 108], chips: [70, -28]}
+  others: {at: [738, 516]}
+  deployed: {at: [896, 520]}
+  pr: {kind: service, icon: git, label: Pull request, note: shows the check, at: [154, 566], size: [200, 108], chips: [70, -28]}
+messages:
+  S: null
+  K: {means: a request or message with the key}
+  c: {means: a call that the services make}
+  R: {color: yellow, means: the result of the check}
+steps:
+  - title: Start
+    say: A GitHub Actions workflow takes the code of the pull request and starts two of its services, orders and shipping, on the runner.
+    point: {at: driver, side: bottom, say: "mirrord up --key KEY", width: 30}
+  - title: Test
+    say: The workflow sends a test request with the session key into staging, through a port forward or an ingress.
+    send: ["driver -> gate: K", "+gate -> agent: K"]
+    point: {at: driver, side: bottom, say: "baggage: mirrord-session=KEY", width: 40}
+  - title: Match
+    say: Requests and messages with the key go through the operator to the services on the runner. All other requests go to the deployed service.
+    send: ["agent ~> operator: K", "+operator ~> service: K", "agent -> deployed: O"]
+    mark: {service: ok, deployed: ok}
+  - title: Calls out
+    say: Calls that the two services make go back through the operator and the agent to the real APIs, queues and databases.
+    send: ["service ~> operator: c", "+operator ~> agent: c", "+agent ~> others: c"]
+    mark: {service: ok, deployed: ok, others: ok}
+  - title: Result
+    say: The pull request shows the result. If the check fails, PR Steward reads the log and pushes a fix, and the check runs again.
+    clear: [service]
+    send: ["service -> pr: R"]
+    point: {at: pr, side: right, say: "Fixed before the merge, not after it", width: 20, late: true}

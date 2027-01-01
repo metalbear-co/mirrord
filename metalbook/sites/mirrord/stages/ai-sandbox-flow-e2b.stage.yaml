@@ -1,0 +1,4 @@
+# Drawn in place of ai-sandbox-flow-e2b.svg on the E2B sandbox guide.
+replaces: ai-sandbox-flow-e2b.svg
+like: ai-sandbox-flow
+words: {E2B or Modal sandbox: E2B sandbox, an AI sandbox: an E2B sandbox, creates a sandbox: creates an E2B sandbox}

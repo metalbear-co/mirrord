@@ -1,0 +1,4 @@
+# Drawn in place of ci-jenkins-why.svg on the Jenkins guide.
+like: ci-gitlab-why
+replaces: ci-jenkins-why.svg
+words: {merge request: pull request, GitLab runner: Jenkins agent, "MR !": "PR #", "!10": "#10"}

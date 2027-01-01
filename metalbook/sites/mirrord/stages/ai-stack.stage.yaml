@@ -1,0 +1,34 @@
+# Drawn in place of ai-stack.svg on the AI tools guide.
+replaces: ai-stack.svg
+title: Where mirrord fits in the AI dev stack
+alt: The AI dev stack in three parts. Write is code generation with Cursor, Claude Code, Copilot or Codex. Validate is mirrord, which tests the generated code against the Kubernetes staging cluster. Ship is deployment with CI/CD, Docker and Helm.
+view: steps
+size: [980, 600]
+zones:
+  - {label: "Write: code generation", box: [14, 20, 236, 466], color: sky}
+  - {label: "Validate: mirrord", box: [312, 20, 356, 564], color: violet}
+  - {label: "Ship: deployment", box: [730, 20, 236, 466], color: teal}
+actors:
+  cursor: {kind: service, icon: ai, label: Cursor, at: [132, 116], size: [180, 92], chips: [62, -22]}
+  claude: {kind: service, icon: ai, label: Claude Code, at: [132, 218], size: [180, 92], chips: [62, -22]}
+  copilot: {kind: service, icon: ai, label: Copilot, at: [132, 320], size: [180, 92], chips: [62, -22]}
+  codex: {kind: service, icon: ai, label: Codex, at: [132, 422], size: [180, 92], chips: [62, -22]}
+  mirrord: {kind: router, label: mirrord, note: tests the code locally, at: [490, 252], size: [300, 360], slots: 4, rules: [{y: 254, text: with Kubernetes context, color: violet, code: false}, {y: 310, text: without a build, color: violet, code: false}, {y: 366, text: without a deploy, color: violet, code: false}]}
+  staging: {kind: app, label: Staging cluster, note: Kubernetes, color: teal, at: [490, 526], size: [276, 88], chips: [106, 4]}
+  cicd: {kind: service, icon: gear, label: CI/CD, at: [848, 126], size: [180, 92], chips: [62, -22]}
+  docker: {kind: service, icon: box, label: Docker, at: [848, 260], size: [180, 92], chips: [62, -22]}
+  helm: {kind: service, icon: file, label: Helm, at: [848, 394], size: [180, 92], chips: [62, -22]}
+messages:
+  A: {label: "</>", color: sky, means: code that an AI tool wrote}
+steps:
+  - title: Write
+    say: The code comes from an AI tool, such as Cursor, Claude Code, Copilot or Codex.
+    send: ["cursor -> mirrord: A", "claude -> mirrord: A", "copilot -> mirrord: A", "codex -> mirrord: A"]
+  - title: Validate
+    say: mirrord runs that code against the staging cluster, so you see how it behaves with real services before you ship it.
+    send: ["mirrord ~> staging: A"]
+    mark: {staging: ok}
+  - title: Ship
+    say: Code that works goes on to deployment, with the tools you already use, such as CI/CD, Docker and Helm.
+    clear: [staging]
+    send: ["mirrord -> cicd: A", "mirrord -> docker: A", "mirrord -> helm: A"]

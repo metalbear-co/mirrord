@@ -1,0 +1,44 @@
+# Drawn in place of create-env.svg on "Preview Environments".
+replaces: create-env.svg
+title: Create a preview environment
+alt: On your machine you run mirrord preview start with a container image, a mirrord.json file and an optional env key. mirrord puts the env key into every filter of the file and starts a temporary cars-service pod with your image in the staging cluster. Requests that match the env key go to that pod, and all others still reach the deployed services.
+view: steps
+size: [980, 672]
+zones:
+  - {label: Your machine, box: [12, 14, 404, 644], color: ink}
+  - {label: Staging cluster, box: [462, 14, 506, 644], logo: k8s}
+  - {label: "Preview environment, one env key", box: [480, 392, 470, 200], color: coral, labelAt: [148, 188]}
+actors:
+  command: {kind: card, label: Create a preview, color: ink, at: [214, 130], size: [380, 134], chips: [122, 38], lines: ["mirrord preview start \\", "  --config-file <mirrord.json> \\", "  --image <code-image> \\", "  --key <env-key>  # optional"]}
+  settings: {kind: card, label: mirrord.json, color: violet, at: [214, 343], size: [380, 176], chips: [160, 4], lines: ['{ "feature": { "network": {', '  "incoming": {', '    "mode": "steal",', '    "http_filter": {', '      "header_filter": "key-{{ key }}"', '} } } } }']}
+  output: {kind: card, label: Output, color: ink, at: [214, 566], size: [380, 134], from: 3, chips: [160, -4], lines: ["✓ preview session is ready", "* key: <env-key>", "* session:", "  deployment-cars-service-<env-key>-<id>"]}
+  requests: {kind: service, icon: globe, label: Requests, at: [715, 98], size: [120, 96]}
+  cars: {kind: app, label: cars-service, note: deployed, color: teal, at: [598, 282], size: [176, 96]}
+  users: {kind: app, label: users-service, note: deployed, color: teal, at: [832, 282], size: [176, 96]}
+  cars_preview: {kind: app, label: cars-service, note: preview with your image, color: coral, at: [598, 470], size: [196, 104], from: 3}
+arrows:
+  command > settings: {}
+  command > cars_preview: {sides: [right, left], via: [[439, 130], [439, 470]], from: 3, number: 0.4}
+  cars_preview > output: {sides: [bottom, right], via: [[598, 626], [439, 626], [439, 566]], from: 3}
+  cars > cars_preview: {from: 3}
+messages:
+  K: {color: yellow, means: the env key, start: command}
+  I: {color: violet, means: your container image, start: command}
+  A: {color: coral, means: a request with the env key}
+  C: {color: teal, means: a request without it}
+  D: {label: C, color: teal}
+steps:
+  - title: Command
+    say: You run one command with a container image from a registry, a mirrord.json file and, if you want, an env key.
+    point: {at: command, side: right, say: "No key? mirrord makes one for you", width: 18}
+  - title: Filter
+    say: "mirrord.json steals incoming traffic with a header filter. mirrord replaces {{ key }} with the env key, in every filter in the file."
+    send: ["command ~> settings: K*"]
+  - title: Preview pod
+    say: A temporary copy of cars-service starts with your image. The CLI prints the env key and the preview session.
+    send: ["command ~> cars_preview: I", "+cars_preview ~> output: K"]
+    point: {at: cars_preview, side: right, say: "I live until the TTL expires", width: 16}
+  - title: Requests
+    say: Requests that match the env key go to the preview pod. Requests without it still reach the deployed services.
+    send: ["requests -> cars: A", "requests -> cars: C", "requests -> users: D", "+cars ~> cars_preview: A"]
+    mark: {cars: ok, users: ok, cars_preview: ok}

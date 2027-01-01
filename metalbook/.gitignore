@@ -1,0 +1,12 @@
+node_modules/
+.sources/
+.cache/
+dist/
+engine/.astro/
+engine/public/
+engine/src/content/docs/
+engine/src/generated/
+old-versions-*.patch
+version-numbers-*.patch
+*.mp4
+pictures/

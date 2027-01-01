@@ -1,0 +1,30 @@
+# Drawn in place of nats-tutorial.svg on the NATS guide.
+like: rabbitmq-tutorial
+replaces: nats-tutorial.svg
+title: Two developers split one NATS stream
+alt: Producers publish orders.created to the stream ORDERS. The forwarder of the mirrord operator reads it through the durable consumer order-processor and checks each message against the session filters. Alice's and Bob's messages go to a temporary stream for each local consumer, and unmatched messages go to the main-output stream, which the patched pods of the deployed order-processor read.
+actors:
+  sender: {label: Producers, note: orders.created, stack: true, at: [106, 140]}
+  source: {label: ORDERS, logo: null}
+  operator: {note: runs the forwarder}
+  app: {note: order-processor, stack: true, at: [870, 538], size: [186, 96]}
+steps:
+  - title: Set up
+    say: The operator creates a temporary stream for each reader and patches the deployed pods to read theirs. The Deployment object stays as it is.
+    point: [{at: operator, side: left, say: "I read the names from the pod environment or a mounted file", width: 22, shift: [0, 160]}]
+  - title: Publish
+    say: Producers publish orders.created to the stream ORDERS, as before. The original stream and its consumer are never modified.
+    send: ["sender -> source: A", "sender -> source: B", "sender -> source: C"]
+  - title: Pull
+    say: The forwarder pulls each message through the durable consumer order-processor and checks it against each session's header or jq filter.
+    send: ["source ~> operator: A", "source ~> operator: B", "source ~> operator: C"]
+  - title: Sessions
+    say: Matching messages go to the temporary stream of that session, where each local consumer reads them through its own durable consumer.
+    send: ["operator ~> a_tmp: A", "operator ~> b_tmp: B", "+a_tmp ~> alice: A", "b_tmp ~> bob: B"]
+    point: {at: a_tmp, side: top, say: "mirrord-tmp-<random> -order-processor", width: 20}
+    mark: {alice: ok, bob: ok}
+  - title: The rest
+    say: Every unmatched message goes to the main-output stream for the deployed consumer. The operator cleans up when a session ends.
+    send: ["operator -> c_tmp: C", "+c_tmp -> app: C"]
+    point: {at: c_tmp, side: top, say: "mirrord-tmp-<random> -main-order-processor", width: 21}
+    mark: {alice: ok, bob: ok, app: ok}

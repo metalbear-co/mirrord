@@ -1,0 +1,4 @@
+# Drawn in place of ci-jenkins-flow-1.svg on the Jenkins guide.
+like: ci-gitlab-flow-1
+replaces: ci-jenkins-flow-1.svg
+words: {Merge request: Pull request, merge request: pull request, GitLab runner: Jenkins agent, GitLab: GitHub, .gitlab-ci.yml: Jenkinsfile, the runner: the Jenkins agent, starts the CI job: starts a Multibranch Pipeline build, starts a CI job: starts a Multibranch Pipeline build, CI job: Pipeline build, The job: The build}

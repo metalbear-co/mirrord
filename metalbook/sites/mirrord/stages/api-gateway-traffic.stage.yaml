@@ -1,0 +1,36 @@
+# Drawn in place of api-gateway-traffic.svg on "Working with API Gateways".
+replaces: api-gateway-traffic.svg
+title: How a request reaches your local process through an API gateway
+alt: A caller outside the cluster sends requests to the API gateway, which authenticates them and routes them to the service pod. At the pod, the mirrord agent sends the request that matches your filter to your local process, and every other request to the deployed container.
+view: steps
+size: [980, 580]
+zones:
+  - {label: Kubernetes cluster, box: [186, 18, 526, 544], logo: k8s}
+  - {label: Service pod (target), box: [430, 64, 264, 480], color: teal}
+actors:
+  caller: {kind: service, icon: user, label: Caller, at: [84, 236], size: [120, 100]}
+  gateway: {kind: service, icon: gate, label: API gateway, at: [304, 236], size: [150, 100], chips: [-23, 63]}
+  agent: {kind: router, label: mirrord agent, note: applies your filter, at: [562, 236], size: [232, 252], slots: 2, rules: [{y: 280, text: matches your filter, color: coral, message: A, code: false}, {y: 328, text: no match, color: teal, message: C, code: false}]}
+  container: {kind: app, label: Deployed container, color: teal, at: [562, 478], size: [196, 88], k8s: false}
+  you: {kind: laptop, label: Your process, color: coral, at: [858, 280], size: [190, 122], note: "laptop, CI runner or AI agent"}
+messages:
+  A: {color: coral, means: a request that matches your filter}
+  C: {color: teal, means: any other request}
+steps:
+  - title: Call
+    say: A caller outside the cluster sends two requests. They go to the API gateway first, not to your service.
+    send: ["caller -> gateway: A", "caller -> gateway: C"]
+    point: {at: caller, side: bottom, say: "A browser, a mobile app, a CI job or a partner service", width: 16}
+  - title: Gateway
+    say: The real gateway does its normal work on both requests and routes them to the pod of the service.
+    send: ["gateway -> agent: A", "gateway -> agent: C"]
+    point: {at: gateway, side: bottom, say: "Auth, routing, rate limits and transforms happen here", width: 20}
+  - title: Match
+    say: The mirrord agent sits at the pod, after the gateway. The request that matches your filter goes to your local process.
+    send: ["agent ~> you: A"]
+    point: {at: you, side: top, say: "It is already authenticated, routed and transformed", width: 26, late: true}
+    mark: {you: ok}
+  - title: No match
+    say: The other request does not match, so the deployed container answers it as usual.
+    send: ["agent -> container: C"]
+    mark: {you: ok, container: ok}

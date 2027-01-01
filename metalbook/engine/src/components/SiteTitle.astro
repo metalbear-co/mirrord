@@ -1,0 +1,8 @@
+---
+import { readFileSync } from 'node:fs';
+import { SITE, site } from '../../lib/site.mjs';
+import { address } from '../nav';
+const logo = readFileSync(`${SITE}/theme/logo.svg`, 'utf8');
+---
+
+<a class="mb-logo" href={address('')} aria-label={site.name}><Fragment set:html={logo} /><span>Docs</span></a>

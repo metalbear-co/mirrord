@@ -1,0 +1,25 @@
+# Drawn in place of gcp-normal.svg on the Google Cloud Pub/Sub page.
+replaces: gcp-normal.svg
+title: Pub/Sub without splitting
+alt: Publishers send messages to original-topic. The topic passes them to original-subscription, and the deployed target app reads every one of them from there.
+view: steps
+size: [980, 200]
+actors:
+  publishers: {kind: service, icon: cloud, label: Publishers, note: send messages, at: [86, 100]}
+  topic: {kind: queue, label: original-topic, at: [320, 104], size: [180, 62], slots: 3}
+  sub: {kind: queue, label: original-subscription, at: [580, 104], size: [200, 62], slots: 3}
+  app: {kind: app, label: Target app, note: deployed consumer, color: teal, at: [860, 100], size: [190, 116], chips: [-23, 18]}
+messages:
+  A: {color: coral, means: a message for tenant alpha}
+  C: {color: teal, means: any other message}
+steps:
+  - title: Publish
+    say: Publishers send their messages to a Pub/Sub topic.
+    send: ["publishers -> topic: A", "publishers -> topic: C"]
+  - title: Subscribe
+    say: The topic passes every message on to its subscription, where they wait for a reader.
+    send: ["topic -> sub: A", "topic -> sub: C"]
+  - title: Read
+    say: The target app, your deployed consumer, reads all of them. Nothing reaches a developer's laptop.
+    send: ["sub -> app: A", "sub -> app: C"]
+    mark: {app: ok}

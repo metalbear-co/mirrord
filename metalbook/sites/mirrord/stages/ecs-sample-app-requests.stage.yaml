@@ -1,0 +1,40 @@
+# Drawn in place of ecs-sample-app-requests.svg on "ECS Sample App".
+replaces: ecs-sample-app-requests.svg
+title: Which process serves each request
+alt: "Two requests go to the load balancer, one with the header baggage: mirrord-session=$USER and one without it. The mirrord agent in the ECS task checks the header. The request with it goes through MetalBear Cloud to the orders app on your machine, which answers with version v2, and the other one goes to the orders app in the task, which answers with version v1."
+view: steps
+size: [980, 524]
+zones:
+  - {label: ECS task, box: [450, 18, 254, 486], color: teal}
+actors:
+  yours: {kind: card, label: Request with your header, color: coral, at: [133, 110], size: [242, 102], lines: ["baggage:", "mirrord-session=$USER"]}
+  other: {kind: card, label: Request without it, color: teal, at: [133, 350], size: [242, 82], lines: [no baggage header], code: false}
+  balancer: {kind: service, icon: gate, label: Load balancer, at: [331, 230], size: [146, 96], chips: [-23, 62]}
+  agent: {kind: router, label: mirrord agent, note: checks baggage, at: [577, 194], size: [226, 252], slots: 2, rules: [{y: 236, text: your header, color: coral, message: A, code: false}, {y: 284, text: no header, color: teal, message: C, code: false}]}
+  app: {kind: app, label: orders app, note: "version v1", color: teal, at: [577, 434], size: [184, 100], k8s: false, chips: [0, 26]}
+  cloud: {kind: service, icon: cloud, label: MetalBear Cloud, color: violet, at: [858, 110], size: [172, 100]}
+  you: {kind: laptop, label: Your machine, color: coral, at: [858, 330], size: [196, 124], note: "orders app, version v2"}
+arrows:
+  yours > balancer: {sides: [right, top]}
+  other > balancer: {sides: [right, bottom]}
+messages:
+  A: {color: coral, means: the request with your header, start: yours}
+  C: {color: teal, means: the request without it, start: other}
+steps:
+  - title: Send
+    say: Two requests go to the same load balancer. Only one has your session key in its baggage header.
+    send: ["yours -> balancer: A", "other -> balancer: C"]
+  - title: Check
+    say: The load balancer treats them the same. In the ECS task, the mirrord agent reads the baggage header of each one.
+    send: ["balancer -> agent: A", "balancer -> agent: C"]
+    point: {at: agent, side: right, say: "The remote bootstrap started me", width: 10, shift: [0, 24]}
+  - title: Your header
+    say: The header matches, so this request goes through MetalBear Cloud to the orders app on your machine.
+    send: ["agent ~> cloud: A", "+cloud ~> you: A"]
+    point: {at: you, side: bottom, say: "I answer \"version\": \"v2\"", late: true, width: 30}
+    mark: {you: ok}
+  - title: No header
+    say: The other request stays in the task, where the deployed orders app answers it.
+    send: ["agent -> app: C"]
+    mark: {you: ok, app: ok}
+    point: {at: app, side: left, say: "I answer \"version\": \"v1\"", late: true, width: 30}

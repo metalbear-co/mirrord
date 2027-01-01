@@ -1,0 +1,59 @@
+# Drawn in place of preview-h2.svg on the multi-cluster page.
+replaces: preview-h2.svg
+title: A preview with replicas in every cluster
+alt: The Primary operator sends one copy of a preview to every workload cluster. The customer's load balancer reaches the preview pods in the Default cluster and the replica pods in the member cluster, and both read one shared temporary queue. A replica reaches the branch database through the tunnel gateway of its cluster and the Primary operator, which forwards the query to the database in the Default cluster.
+view: steps
+size: [980, 660]
+zones:
+  - {label: Default, box: [38, 214, 340, 346], logo: k8s}
+  - {label: Member, box: [602, 214, 340, 346], logo: k8s, labelAt: [122, 32]}
+actors:
+  primary: {kind: router, label: mirrord operator (Primary), note: in a cluster that only manages, at: [490, 90], size: [330, 146], slots: 2}
+  branch: {kind: database, label: Branch DB, color: yellow, at: [112, 340], size: [112, 116]}
+  pods: {kind: app, label: Preview pods, note: steal matched HTTP, color: coral, at: [284, 340], size: [148, 122], k8s: false, chips: [0, 12]}
+  lb: {kind: service, icon: globe, label: Load balancer, note: yours, at: [490, 340], size: [150, 108]}
+  replicas: {kind: app, label: Replica pods, note: steal matched HTTP, color: coral, at: [696, 340], size: [148, 122], k8s: false, chips: [0, 12]}
+  gateway: {kind: service, icon: gate, label: Gateway, note: ":4980, mTLS", color: violet, at: [870, 340], size: [112, 108], chips: [0, 68]}
+  app1: {kind: app, label: Deployed app, note: patched consumer, color: teal, at: [128, 500], size: [144, 86], k8s: false}
+  app2: {kind: app, label: Deployed app, note: patched consumer, color: teal, at: [854, 500], size: [144, 86], k8s: false}
+  queue: {kind: queue, label: shared queue, note: temporary, color: coral, temporary: true, at: [490, 610], size: [220, 58], slots: 2}
+arrows:
+  primary > pods: {sides: [bottom, top], via: [[490, 186], [284, 186]], number: 0.42}
+  primary > replicas: {sides: [bottom, top], via: [[490, 186], [696, 186]], number: 0.42}
+  primary > branch: {sides: [left, left], via: [[18, 90], [18, 340]], number: 0.3}
+  gateway > primary: {sides: [right, right], via: [[962, 340], [962, 90]], number: 0.7}
+  queue > pods: {sides: [left, bottom]}
+  queue > replicas: {sides: [right, bottom]}
+messages:
+  P1: {label: copy, color: violet, means: a copy of the preview}
+  P2: {label: copy, color: violet}
+  H1: {label: GET, color: sky, means: a customer's request}
+  H2: {label: GET, color: sky}
+  M1: {label: A, color: coral, means: a matched queue message, start: queue}
+  M2: {label: A, color: coral, start: queue}
+  Q: {label: SELECT, color: yellow, means: a database query}
+steps:
+  - title: Copies
+    say: You run mirrord preview start. The Primary sends one copy of the preview to every workload cluster, and each operator there runs its pods.
+    send: ["primary ~> pods: P1", "primary ~> replicas: P2"]
+  - title: Requests
+    clear: [pods, replicas]
+    say: Your load balancer can send a request to any cluster. The preview pods there steal the requests that match.
+    send: ["lb ~> pods: H1", "lb ~> replicas: H2"]
+    mark: {pods: ok, replicas: ok}
+  - title: Messages
+    clear: [pods, replicas]
+    say: Matched messages from both clusters wait in one queue, created by the Default cluster's split. Pods from both sides read it.
+    send: ["queue ~> pods: M1", "queue ~> replicas: M2"]
+    point: {at: queue, side: top, say: "Each message is handled once", width: 40}
+    mark: {pods: ok, replicas: ok}
+  - title: Tunnel
+    clear: [pods, replicas]
+    say: The branch database is in the Default cluster. A replica's query goes through a sidecar at 127.0.0.1 to the gateway of its own cluster.
+    send: ["replicas ~> gateway: Q"]
+    point: {at: gateway, side: top, say: "The sidecar's certificate tells me who is asking", width: 26}
+  - title: Database
+    say: The query travels over a connection that the Primary opened. The Primary checks it, then port-forwards it to the database pod.
+    send: ["gateway ~> primary: Q", "+primary ~> branch: Q"]
+    point: [{at: replicas, side: bottom, say: "No cluster credential here", width: 16}, {at: primary, side: bottom, say: "I reach both clusters through their API servers", width: 25}]
+    mark: {branch: ok}

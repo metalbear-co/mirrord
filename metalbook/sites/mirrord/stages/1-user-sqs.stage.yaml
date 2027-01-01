@@ -1,0 +1,13 @@
+# Drawn in place of 1-user-sqs.svg on the SQS page.
+replaces: 1-user-sqs.svg
+like: kafka-one-developer
+words: {"app reads the topic": app reads the SQS queue, " topic": " queue"}
+actors:
+  orders: {logo: null, note: your SQS queue}
+# These appear together with the operator.
+arrows:
+  orders > operator: {from: 2}
+  operator > alice_topic: {from: 2}
+  operator > app_topic: {from: 2}
+  alice_topic > alice: {from: 2}
+  app_topic > app: {from: 2}

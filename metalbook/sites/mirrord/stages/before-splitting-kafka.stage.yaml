@@ -1,0 +1,23 @@
+# Drawn in place of before-splitting-kafka.svg on the Kafka page.
+replaces: before-splitting-kafka.svg
+title: A Kafka topic without mirrord
+alt: A shop sends orders to a topic in a Kafka cluster. An app deployed on Kubernetes reads every order from that topic. mirrord is not part of the picture yet.
+view: steps
+size: [980, 236]
+zones:
+  - {label: Kafka cluster, box: [292, 26, 372, 186], color: yellow, logo: kafka}
+actors:
+  shop: {kind: service, icon: shop, label: Shop, note: sends orders, at: [98, 130], size: [140, 108]}
+  orders: {kind: queue, label: orders, note: your topic, at: [478, 144], size: [260, 66]}
+  app: {kind: app, label: Deployed app, note: runs on Kubernetes, color: teal, at: [862, 130], size: [184, 116], chips: [-23, 20]}
+messages:
+  A: {color: coral, means: an order for Alice}
+  C: {color: teal, means: any other order}
+steps:
+  - title: Send
+    say: The shop sends its orders to a Kafka topic. They wait there until somebody reads them.
+    send: ["shop -> orders: A", "shop -> orders: C"]
+  - title: Read
+    say: The app deployed on Kubernetes reads every order from the topic. mirrord is not involved yet.
+    send: ["orders -> app: A", "orders -> app: C"]
+    mark: {app: ok}

@@ -1,0 +1,6 @@
+# Drawn in place of 2-users-rmq.svg on the RabbitMQ page.
+replaces: 2-users-rmq.svg
+like: 2-users-sqs
+words: {an SQS queue: a RabbitMQ queue, SQS: RabbitMQ}
+actors:
+  orders: {logo: rabbitmq, note: in RabbitMQ}

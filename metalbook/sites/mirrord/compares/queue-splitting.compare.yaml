@@ -1,0 +1,13 @@
+heading: With and without queue splitting
+title: An order for Alice arrives while three apps read the same queue
+above: {page: /sharing-the-cluster/queue-splitting, heading: choose-your-queue-service}
+left: Without queue splitting
+right: With queue splitting
+rows:
+  - same: Alice and Bob run their code with mirrord, next to the deployed app.
+  - same: An order for Alice arrives in the `orders` queue.
+  - [All three apps compete for it., The mirrord operator reads it and checks it against everyone's filter.]
+  - [Bob's app happens to take it., "It matches Alice's filter, so it goes to a temporary queue made only for her."]
+  - [Alice waits for an order that never comes., Alice's app gets it and stops at her breakpoint.]
+  - [The next order for the deployed app may end up on a laptop., An order that matches no filter goes to the deployed app.]
+result: [Who gets a message is luck, Everyone gets their own messages]

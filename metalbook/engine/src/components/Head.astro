@@ -1,0 +1,55 @@
+---
+import { site } from '../../lib/site.mjs';
+import { address } from '../nav';
+
+const { head, entry } = Astro.locals.starlightRoute;
+const mb = entry.data.mb;
+const url = `${site.url}${address(mb?.path)}`;
+const card = `${site.url}${site.base}/_cards${mb?.path || '/index'}.png`;
+const OURS = new Set(['canonical', 'sitemap']);
+const kept = head.filter(({ tag, attrs }) => tag !== 'title' && !OURS.has(String(attrs?.rel)) && attrs?.property !== 'og:url' && attrs?.property !== 'og:title');
+const title = mb?.browserTitle ?? `${entry.data.title} | ${site.name}`;
+const trail = [{ name: site.name, item: site.url + address('') }, ...(mb?.crumbs ?? []).map((one) => ({ name: one.name, item: site.url + address(one.path) })), ...(mb?.path ? [{ name: entry.data.title, item: url }] : [])];
+const company = { '@type': 'Organization', '@id': `${site.url}/#organization`, ...site.company, url: site.url };
+const whole = { '@type': 'WebSite', '@id': `${site.url}${site.base}#website`, name: site.name, url: site.url + address(''), publisher: { '@id': company['@id'] } };
+// The two fonts that every page shows first.
+const files = import.meta.glob('../../../sites/*/theme/fonts/*.woff2', { eager: true, query: '?url', import: 'default' });
+const fonts = [400, 600].map((weight) => Object.entries(files).find(([name]) => name.endsWith(site.cards.sans[weight]))?.[1]).filter(Boolean);
+const facts = {
+	'@context': 'https://schema.org',
+	'@graph': [
+		{ '@type': 'TechArticle', '@id': `${url}#article`, headline: entry.data.title, description: entry.data.description, url, mainEntityOfPage: url, image: card, inLanguage: 'en', dateModified: entry.data.lastUpdated instanceof Date ? entry.data.lastUpdated.toISOString().slice(0, 10) : undefined, author: { '@id': company['@id'] }, publisher: { '@id': company['@id'] }, isPartOf: { '@id': whole['@id'] }, about: site.software && { '@id': `${site.software.url}#software` } },
+		company,
+		whole,
+		...(site.software && !mb?.path ? [{ '@type': 'SoftwareApplication', '@id': `${site.software.url}#software`, ...site.software, publisher: { '@id': company['@id'] } }] : []),
+		{ '@type': 'BreadcrumbList', itemListElement: trail.map((one, index) => ({ '@type': 'ListItem', position: index + 1, ...one })) },
+	],
+};
+---
+
+<title>{title}</title>
+{mb && <link rel="canonical" href={url} />}
+{fonts.map((href) => <link rel="preload" as="font" type="font/woff2" href={href} crossorigin />)}
+<link rel="apple-touch-icon" href={address('/apple-touch-icon.png')} />
+<link rel="icon" type="image/png" sizes="192x192" href={address('/icon-192.png')} />
+<meta property="og:title" content={title} />
+<meta property="og:url" content={url} />
+{mb && (
+	<>
+		<meta property="og:image" content={card} />
+		<meta property="og:image:width" content="1200" />
+		<meta property="og:image:height" content="630" />
+		<meta property="og:image:alt" content={entry.data.title} />
+		<meta name="twitter:image" content={card} />
+	</>
+)}
+<meta name="robots" content={!mb ? 'noindex' : site.published ? 'index, follow, max-image-preview:large' : 'noindex, nofollow'} />
+{mb && <link rel="alternate" type="text/markdown" href={`${address(mb.path || '/index')}.md`} />}
+<link rel="alternate" type="application/rss+xml" title="Releases" href={address('/changelog/rss.xml')} />
+{kept.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
+<script type="application/ld+json" is:inline set:html={JSON.stringify(facts).replace(/</g, '\\u003c')} />
+<script is:inline>
+	// Applied before the page is drawn, so badges do not flicker.
+	try { document.documentElement.dataset.versions = localStorage.getItem('metalbook-versions') || '{}'; } catch {}
+</script>
+<script>import '../scripts/main.js';</script>

@@ -1,0 +1,36 @@
+# Added to the queue splitting overview, which has no picture of its own.
+after: {page: /sharing-the-cluster/queue-splitting, heading: how-it-works}
+title: The same two orders, without and with splitting
+alt: On the left, without splitting, the deployed app and Alice's laptop read the same queue, so each may get the message meant for the other. On the right, the mirrord operator reads the queue and sends Alice's message to her laptop and the other message to the deployed app.
+view: steps
+size: [980, 620]
+zones:
+  - {label: Without splitting, box: [14, 16, 446, 588], color: ink}
+  - {label: With queue splitting, box: [496, 16, 470, 588], color: violet}
+actors:
+  queue1: {kind: queue, label: orders, at: [237, 126], size: [200, 62], slots: 2}
+  alice1: {kind: laptop, label: Alice, color: coral, at: [126, 498], size: [164, 112]}
+  app1: {kind: app, label: Deployed app, color: teal, at: [350, 504], size: [172, 100], k8s: false}
+  queue2: {kind: queue, label: orders, at: [731, 126], size: [200, 62], slots: 2}
+  operator: {kind: router, label: mirrord operator, note: knows the filter of each session, at: [731, 296], size: [330, 150], slots: 2}
+  alice2: {kind: laptop, label: Alice, color: coral, at: [614, 498], size: [164, 112]}
+  app2: {kind: app, label: Deployed app, color: teal, at: [848, 504], size: [172, 100], k8s: false}
+arrows:
+  queue1 > alice1: {sides: [bottom, top], bend: 0.45}
+  queue1 > app1: {sides: [bottom, top], bend: 0.45}
+messages:
+  A: {color: coral, means: an order for Alice}
+  C: {color: teal, means: an order for someone else}
+steps:
+  - title: No rules
+    say: Without splitting, both programs read the same queue. Whoever asks first gets the next order, whoever it is for.
+    send: ["queue1 -> app1: A", "queue1 -> alice1: C"]
+    point: {at: queue1, side: right, say: "First come, first served", width: 12}
+    mark: {alice1: no, app1: no}
+  - title: One reader
+    say: With splitting, only the mirrord operator reads the queue, so nobody can grab the wrong order.
+    send: ["queue2 ~> operator: A", "queue2 ~> operator: C"]
+  - title: Right place
+    say: The operator knows Alice's filter. Her order goes to her laptop, and every other order goes to the deployed app.
+    send: ["operator ~> alice2: A", "operator -> app2: C"]
+    mark: {alice1: no, app1: no, alice2: ok, app2: ok}

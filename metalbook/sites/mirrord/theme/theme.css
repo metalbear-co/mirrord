@@ -1,0 +1,50 @@
+/* MetalBear colors. Everything here can be changed without touching the engine. */
+:root {
+  --sl-font: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+  --mb-violet: #756df3;
+  --mb-ink: #232141;
+  --mb-yellow: #ffcb7d;
+  --mb-lilac: #e4e3fd;
+  --mb-red: #f36869;
+
+  --sl-color-accent-low: #2c2861;
+  --sl-color-accent: #756df3;
+  --sl-color-accent-high: #bdb8ff;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #efeefb;
+  --sl-color-gray-2: #cfcde3;
+  --sl-color-gray-3: #9a97b8;
+  --sl-color-gray-4: #5d5a80;
+  --sl-color-gray-5: #37345a;
+  --sl-color-gray-6: #201e3a;
+  --sl-color-black: #16142a;
+  --sl-color-bg-nav: #16142a;
+  --sl-color-bg-sidebar: #16142a;
+  --sl-color-hairline-shade: #2b2949;
+  --mb-info: #a9a3ff;
+  --mb-tip: #7fd6a8;
+  --mb-warn: #ffcb7d;
+  --mb-danger: #ff9293;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #e4e3fd;
+  --sl-color-accent: #5f56e0;
+  --sl-color-accent-high: #3d3699;
+  --sl-color-white: #232141;
+  --sl-color-gray-1: #2d2b4d;
+  --sl-color-gray-2: #403e5e;
+  --sl-color-gray-3: #65627f;
+  --sl-color-gray-4: #8b88a5;
+  --sl-color-gray-5: #cfcde0;
+  --sl-color-gray-6: #ebeaf6;
+  --sl-color-gray-7: #f6f5fd;
+  --sl-color-black: #ffffff;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-hairline-shade: #e7e6f3;
+  --mb-info: #5f56e0;
+  --mb-tip: #1f8a57;
+  --mb-warn: #9a5b00;
+  --mb-danger: #c23b3c;
+}

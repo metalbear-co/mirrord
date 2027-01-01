@@ -1,0 +1,39 @@
+# Drawn in place of header-propagation.svg on "Header Propagation".
+replaces: header-propagation.svg
+title: The same request, without and with header propagation
+alt: "A client sends a request with the header baggage: mirrord-session=alice to frontend, which calls billing-api. Without propagation, frontend drops the header, the filter does not match and the deployed container handles the request. With propagation, frontend forwards the header, the filter matches and the request reaches billing-api on Alice's machine."
+view: steps
+size: [980, 600]
+zones:
+  - {label: Without propagation, box: [14, 14, 952, 278], color: ink}
+  - {label: With propagation, box: [14, 308, 952, 278], color: violet}
+actors:
+  client1: {kind: service, icon: user, label: Client, at: [92, 156], size: [112, 96]}
+  frontend1: {kind: service, icon: globe, label: frontend, at: [284, 156], size: [124, 96], chips: [0, 62]}
+  agent1: {kind: router, label: mirrord agent, note: at billing-api, at: [554, 156], size: [272, 210], slots: 1, rules: [{y: 226, text: "mirrord-session=alice", color: coral, message: A}]}
+  app: {kind: app, label: Deployed container, note: billing-api, color: teal, at: [852, 156], size: [188, 112], chips: [0, 18]}
+  client2: {kind: service, icon: user, label: Client, at: [92, 450], size: [112, 96]}
+  frontend2: {kind: service, icon: globe, label: frontend, at: [284, 450], size: [124, 96]}
+  agent2: {kind: router, label: mirrord agent, note: at billing-api, at: [554, 450], size: [272, 210], slots: 1, rules: [{y: 520, text: "mirrord-session=alice", color: coral, message: B}]}
+  alice: {kind: laptop, label: Alice, color: coral, at: [852, 446], size: [172, 124], note: runs billing-api with mirrord}
+messages:
+  A: {color: coral, means: "a request with baggage: mirrord-session=alice"}
+  B: {label: A, color: coral}
+  C: {color: teal, means: a request without the header}
+steps:
+  - title: Send
+    say: Alice runs billing-api with mirrord. The client calls frontend with her header, mirrord-session=alice in baggage.
+    send: ["client1 -> frontend1: A"]
+  - title: Dropped
+    say: To call billing-api, frontend makes a new request without the header. The filter does not match, so the deployed container gets it.
+    clear: [frontend1]
+    send: ["frontend1 -> agent1: C", "+agent1 -> app: C"]
+    point: {at: frontend1, side: bottom, say: "I did not copy the header", width: 30}
+    mark: {app: no}
+  - title: Forwarded
+    say: With propagation, frontend copies the header from the request it received to the request it sends.
+    send: ["client2 -> frontend2: B", "+frontend2 -> agent2: B"]
+  - title: Match
+    say: Now the filter on billing-api matches, and the request reaches the code on Alice's machine.
+    send: ["agent2 ~> alice: B"]
+    mark: {alice: ok}

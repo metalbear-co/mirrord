@@ -1,0 +1,44 @@
+# Drawn in place of operator-architecture.svg on "mirrord Operator".
+replaces: operator-architecture.svg
+title: How the mirrord operator serves several developers
+alt: Two developers run local processes with mirrord, and both connect to the mirrord operator in the Kubernetes cluster. The operator talks to the mirrord agents, which run as separate pods in the network namespace of each target pod. Incoming traffic goes from the target through the agent and the operator to the developer, and outgoing traffic, database access and file reads and writes go the other way.
+view: steps
+size: [980, 676]
+zones:
+  - {label: Kubernetes cluster, box: [226, 118, 740, 548], logo: k8s}
+  - {label: Same network namespace, box: [534, 150, 416, 158], color: teal}
+  - {label: Same network namespace, box: [534, 326, 416, 158], color: teal}
+actors:
+  internet: {kind: service, icon: globe, label: Internet, at: [856, 58], size: [130, 88], chips: [0, 0]}
+  alice: {kind: laptop, label: Alice, color: coral, at: [104, 240], size: [160, 116], note: local process}
+  bob: {kind: laptop, label: Bob, color: sky, at: [104, 430], size: [160, 116], note: local process}
+  operator: {kind: router, label: mirrord operator, note: manages all sessions, at: [366, 336], size: [240, 330], slots: 3, rules: [{y: 372, text: session of Alice, color: coral, message: R, code: false}, {y: 430, text: session of Bob, color: sky, message: T, code: false}]}
+  agent1: {kind: service, icon: box, label: mirrord agent, color: violet, at: [626, 244], size: [156, 90], chips: [0, 52]}
+  pod1: {kind: app, label: Target pod 1, color: teal, at: [856, 244], size: [156, 90], k8s: false}
+  agent2: {kind: service, icon: box, label: mirrord agent, color: violet, at: [626, 420], size: [156, 90], chips: [0, 52]}
+  pod2: {kind: app, label: Target pod 2, color: teal, at: [856, 420], size: [156, 90], k8s: false}
+  services: {kind: service, icon: gear, label: Other services, at: [626, 586], size: [150, 90], chips: [0, 56]}
+  database: {kind: database, label: Database, color: yellow, at: [856, 588], size: [140, 104]}
+arrows:
+  agent2 > database: {sides: [bottom, top], bend: 0.45}
+messages:
+  R: {color: coral, means: a request to the target of Alice}
+  T: {color: sky, means: outgoing traffic from Bob}
+  D: {color: sky, means: a database query from Bob}
+  F: {color: sky, means: a file read or write from Bob}
+steps:
+  - title: Request
+    say: Alice and Bob each run a service on their laptop with mirrord. A request from the internet reaches the target pod of Alice.
+    send: ["internet -> pod1: R"]
+    point: {at: internet, side: left, say: "Other services in the cluster call it too", width: 22}
+  - title: Traffic in
+    say: The agent, a separate pod next to the target, passes the request to the operator. The operator sends it to the laptop of Alice.
+    send: ["pod1 ~> agent1: R", "+agent1 ~> operator: R", "+operator ~> alice: R"]
+    mark: {alice: ok}
+  - title: Traffic out
+    say: Bob's service calls another service, queries the database and reads a file. All of it goes to the operator first.
+    send: ["bob ~> operator: T", "bob ~> operator: D", "bob ~> operator: F"]
+  - title: In the cluster
+    say: The operator uses the agent at Bob's target. From there, his calls reach the real services, the database and the files of the target.
+    send: ["operator ~> agent2: T", "operator ~> agent2: D", "operator ~> agent2: F", "+agent2 -> services: T", "agent2 -> database: D", "agent2 ~> pod2: F"]
+    mark: {alice: ok, services: ok, database: ok}

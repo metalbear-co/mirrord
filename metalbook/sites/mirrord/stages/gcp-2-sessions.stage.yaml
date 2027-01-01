@@ -1,0 +1,44 @@
+# Drawn in place of gcp-2-sessions.svg on the Google Cloud Pub/Sub page.
+replaces: gcp-2-sessions.svg
+title: Two developers split one subscription
+alt: Publishers send messages to original-topic, which feeds original-subscription. The mirrord forwarder reads that subscription and applies the filter of each session. Messages for tenant alpha go through session-1-topic and session-1-sub to Alice's laptop, messages for tenant beta through session-2-topic and session-2-sub to Bob's, and all others through main-output-topic and main-output-sub to the deployed target app.
+view: steps
+size: [980, 660]
+actors:
+  publishers: {kind: service, icon: cloud, label: Publishers, note: send messages, at: [86, 72]}
+  topic: {kind: queue, label: original-topic, at: [320, 80], size: [180, 62], slots: 3}
+  sub: {kind: queue, label: original-subscription, at: [580, 80], size: [200, 62], slots: 3}
+  forwarder: {kind: router, label: mirrord forwarder, note: applies the filters, at: [144, 416], size: [246, 436], slots: 3, rules: [{y: 366, text: "tenant = alpha", color: coral, message: A}, {y: 484, text: "tenant = beta", color: sky, message: B}, {y: 596, text: no match, color: teal, message: C, code: false}]}
+  topic1: {kind: queue, label: session-1-topic, note: and session-1-sub, color: coral, temporary: true, at: [492, 366], size: [290, 60], slots: 2}
+  topic2: {kind: queue, label: session-2-topic, note: and session-2-sub, color: sky, temporary: true, at: [492, 484], size: [290, 60], slots: 2}
+  main_topic: {kind: queue, label: main-output-topic, note: and main-output-sub, color: teal, temporary: true, at: [492, 596], size: [290, 60], slots: 2}
+  alice: {kind: laptop, label: Alice, color: coral, at: [856, 358], size: [170, 96]}
+  bob: {kind: laptop, label: Bob, color: sky, at: [856, 480], size: [170, 96]}
+  app: {kind: app, label: Target app, color: teal, at: [856, 604], size: [170, 80]}
+arrows:
+  sub > forwarder: {sides: [bottom, top], bend: 0.45}
+messages:
+  A: {color: coral, means: a message for tenant alpha}
+  B: {color: sky, means: a message for tenant beta}
+  C: {color: teal, means: any other message}
+steps:
+  - title: Publish
+    say: Publishers send three messages to the topic, and the topic passes them to its subscription, as always.
+    send: ["publishers -> topic: A", "publishers -> topic: B", "publishers -> topic: C", "+topic -> sub: A", "topic -> sub: B", "topic -> sub: C"]
+  - title: Read
+    say: The mirrord operator runs a forwarder that reads the original subscription. It knows the filter of each session.
+    send: ["sub ~> forwarder: A", "sub ~> forwarder: B", "sub ~> forwarder: C"]
+    point: {at: forwarder, side: right, say: "Bob joined later, so I added a topic, a subscription and his filter", width: 38, shift: [0, -190]}
+  - title: Alice
+    say: The first message matches Alice's filter. It passes through her own temporary topic and subscription to her local app.
+    send: ["forwarder ~> topic1: A", "+topic1 ~> alice: A"]
+    mark: {alice: ok}
+  - title: Bob
+    say: The second message matches Bob's filter and takes the same kind of path to his local app.
+    send: ["forwarder ~> topic2: B", "+topic2 ~> bob: B"]
+    point: {at: alice, side: top, say: "If both filters match, one of us gets it at random", width: 28}
+    mark: {alice: ok, bob: ok}
+  - title: The rest
+    say: The last message matches no filter, so it goes to the target app, the consumer deployed in the cluster.
+    send: ["forwarder -> main_topic: C", "+main_topic -> app: C"]
+    mark: {alice: ok, bob: ok, app: ok}

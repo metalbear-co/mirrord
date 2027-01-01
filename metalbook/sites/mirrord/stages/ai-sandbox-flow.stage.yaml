@@ -1,0 +1,46 @@
+# Drawn in place of ai-sandbox-flow.svg on "Run AI Sandbox Code Against Staging".
+replaces: ai-sandbox-flow.svg
+title: How mirrord connects an AI sandbox to staging
+alt: "An AI agent creates a sandbox, where a check script starts the changed service with mirrord up and a session key, KEY. The script sends a request with the header baggage: mirrord-session=KEY to the gateway of the staging cluster. The mirrord agent at the target pod sends requests with KEY through the mirrord operator to the service in the sandbox, and all other requests to the deployed service. Outgoing calls of the changed service go through the operator and the agent to the APIs, queues and databases in the cluster."
+view: steps
+size: [980, 676]
+zones:
+  - {label: E2B or Modal sandbox, box: [12, 132, 232, 530], color: coral}
+  - {label: Staging cluster, box: [284, 14, 684, 648], logo: k8s}
+  - {label: Target pod, box: [512, 22, 256, 434], color: teal}
+actors:
+  ai: {kind: service, icon: ai, label: AI agent, at: [128, 64], size: [130, 96]}
+  script: {kind: service, icon: terminal, label: Check script, at: [128, 290], size: [140, 100], chips: [0, 64]}
+  service: {kind: app, label: Changed service, note: runs with mirrord up, color: coral, at: [128, 566], size: [204, 124], k8s: false, chips: [-46, 20]}
+  gateway: {kind: service, icon: gate, label: Ingress or gateway, at: [390, 290], size: [186, 100], chips: [-23, 64]}
+  deployed: {kind: app, label: Deployed service, color: teal, at: [640, 116], size: [190, 84], k8s: false}
+  agent: {kind: router, label: mirrord agent, note: checks the header, at: [640, 326], size: [226, 230], slots: 2, rules: [{y: 374, text: requests with KEY, color: coral, message: R, code: false}, {y: 418, text: all other requests, color: teal, message: C, code: false}]}
+  deps: {kind: service, icon: box, label: "APIs, queues", note: and databases, at: [874, 326], size: [134, 104], stack: true, chips: [0, 66]}
+  operator: {kind: router, label: mirrord operator, note: connects both sides, at: [640, 576], size: [250, 152], slots: 2}
+arrows:
+  agent > operator: {shift: -44}
+  operator > agent: {shift: 44}
+  operator > service: {shift: -26}
+  service > operator: {shift: 30}
+messages:
+  K: {color: yellow, means: "the session key, KEY"}
+  R: {color: coral, means: a request with KEY}
+  C: {color: teal, means: any other request}
+  O: {color: violet, means: an outgoing call of the changed service}
+steps:
+  - title: Start
+    say: The AI agent creates a sandbox. A check script in it starts the changed service with mirrord up --key KEY.
+    send: ["script ~> service: K"]
+  - title: Request
+    say: "The script calls staging with the header baggage: mirrord-session=KEY. Requests of other people arrive there too."
+    clear: [service]
+    send: ["script -> gateway: R", "+gateway -> agent: R", "gateway -> agent: C"]
+    point: {at: gateway, side: bottom, say: "I keep the baggage header", width: 14}
+  - title: Sort
+    say: The request with KEY goes through the operator to the service in the sandbox. The deployed service answers all other requests.
+    send: ["agent -> deployed: C", "agent ~> operator: R", "+operator ~> service: R"]
+    mark: {deployed: ok, service: ok}
+  - title: Calls out
+    say: Outgoing calls of the changed service go back the same way. They leave from the target pod, so they reach the real systems.
+    send: ["service ~> operator: O", "+operator ~> agent: O", "+agent -> deps: O"]
+    mark: {deployed: ok, service: ok, deps: ok}
