@@ -91,12 +91,12 @@ pub(super) async fn put_update_rule(
     Json(new_rule): Json<ChaosRuleRequest>,
 ) -> ChaosResult<Json<ChaosRule>> {
     let new_rule = ChaosRule::try_from((rule_id, new_rule))?;
-    report_create_rule(&state, &new_rule);
 
     let replaced_rule = state
         .chaos_tx
-        .update_rule(new_rule)
+        .update_rule(new_rule.clone())
         .ok_or(ChaosApiError::RuleNotFound(rule_id))?;
+    report_create_rule(&state, &new_rule);
     report_delete_rule(&state, &replaced_rule);
 
     Ok(Json(replaced_rule))

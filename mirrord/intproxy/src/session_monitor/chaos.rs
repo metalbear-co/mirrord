@@ -133,15 +133,24 @@ impl ChaosWatcherTx {
         self.0.send_replace(Default::default());
     }
 
-    /// Updates a [`ChaosRule`] whose [`ChaosRule::id`] matches `new_rule`'s.
+    /// Replaces an existing [`ChaosRule`] whose [`ChaosRule::id`] matches `new_rule`'s, returning
+    /// the replaced rule if one was present.
+    ///
+    /// If no rule with a matching [`ChaosRule::id`] exists, the set is left unchanged (the unknown
+    /// rule is not added) and `None` is returned.
     ///
     /// This is possible because of the custom `PartialEq` and `Hash` implementations of
     /// `ChaosRule`.
     #[tracing::instrument(level = Level::DEBUG)]
     pub(super) fn update_rule(&self, new_rule: ChaosRule) -> Option<ChaosRule> {
         let mut old_rule = None;
-        self.0
-            .send_modify(|current_rules| old_rule = current_rules.replace(new_rule));
+        self.0.send_if_modified(|current_rules| {
+            if current_rules.contains(&new_rule) {
+                old_rule = current_rules.replace(new_rule);
+            }
+
+            old_rule.is_some()
+        });
 
         old_rule
     }
@@ -181,5 +190,53 @@ mod atomic_u32_arc {
     {
         let value = u32::deserialize(deserializer)?;
         Ok(Arc::new(AtomicU32::new(value)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_unknown_rule_does_not_insert_or_notify() {
+        let (tx, rx) = watch::channel(ChaosRuleList::default());
+        let watcher = ChaosWatcherTx::new(tx);
+        let unknown_rule = ChaosRule::default();
+
+        assert!(watcher.update_rule(unknown_rule).is_none());
+        assert!(watcher.list_active_rules_for_session().is_empty());
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn update_known_rule_replaces_and_returns_old() {
+        let (tx, mut rx) = watch::channel(ChaosRuleList::default());
+        let watcher = ChaosWatcherTx::new(tx);
+
+        let original = ChaosRule::new(Some("original".to_owned()), Some(1));
+        let rule_id = original.id;
+        assert!(watcher.create_rule(original).is_some());
+        let _ = rx.borrow_and_update();
+
+        let updated = ChaosRule {
+            id: rule_id,
+            name: Some("updated".to_owned()),
+            priority: 2,
+            ..Default::default()
+        };
+
+        let old = watcher
+            .update_rule(updated)
+            .expect("known rule should be replaced");
+        assert_eq!(old.id, rule_id);
+        assert_eq!(old.name.as_deref(), Some("original"));
+        assert_eq!(old.priority, 1);
+
+        let stored = watcher
+            .get_rule(rule_id)
+            .expect("updated rule should exist");
+        assert_eq!(stored.name.as_deref(), Some("updated"));
+        assert_eq!(stored.priority, 2);
+        assert!(rx.has_changed().unwrap());
     }
 }
