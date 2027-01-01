@@ -627,7 +627,7 @@
         },
         "max_body_buffer_size": {
           "title": "agent.max_body_buffer_size {#agent-max_body_buffer_size}",
-          "description": "Maximum size, in bytes, of HTTP request body buffers. Used for\ntemporarily storing bodies of incoming HTTP requests to run\nbody filters. HTTP body filters will not match any requests\nwith bodies larger than this.",
+          "description": "Maximum size, in bytes, of HTTP request body buffers. Used for\ntemporarily storing bodies of incoming HTTP requests to run\nbody filters, and the start of Restate invocations, which holds\nthe client headers that header filters match. HTTP body filters\nwill not match any requests with bodies larger than this, and\nheader filters see no client headers of an invocation whose\nstart is larger.",
           "type": [
             "integer",
             "null"
@@ -637,7 +637,7 @@
         },
         "max_body_buffer_timeout": {
           "title": "agent.max_body_buffer_timeout {#agent-max_body_buffer_timeout}",
-          "description": "Maximum timeout, in milliseconds, for receiving HTTP request\nbodies. HTTP body filters will not match any requests whose\nbodies do not arrive within this timeout.",
+          "description": "Maximum timeout, in milliseconds, for receiving HTTP request\nbodies, and the start of Restate invocations. HTTP body filters\nwill not match any requests whose bodies do not arrive within\nthis timeout, and header filters see no client headers of an\ninvocation whose start does not.",
           "type": [
             "integer",
             "null"

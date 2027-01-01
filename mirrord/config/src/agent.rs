@@ -486,16 +486,21 @@ pub struct AgentConfig {
     ///
     /// Maximum size, in bytes, of HTTP request body buffers. Used for
     /// temporarily storing bodies of incoming HTTP requests to run
-    /// body filters. HTTP body filters will not match any requests
-    /// with bodies larger than this.
+    /// body filters, and the start of Restate invocations, which holds
+    /// the client headers that header filters match. HTTP body filters
+    /// will not match any requests with bodies larger than this, and
+    /// header filters see no client headers of an invocation whose
+    /// start is larger.
     #[config(default = 65535)]
     pub max_body_buffer_size: u32,
 
     /// ### agent.max_body_buffer_timeout {#agent-max_body_buffer_timeout}
     ///
     /// Maximum timeout, in milliseconds, for receiving HTTP request
-    /// bodies. HTTP body filters will not match any requests whose
-    /// bodies do not arrive within this timeout.
+    /// bodies, and the start of Restate invocations. HTTP body filters
+    /// will not match any requests whose bodies do not arrive within
+    /// this timeout, and header filters see no client headers of an
+    /// invocation whose start does not.
     #[config(default = 1000)]
     pub max_body_buffer_timeout: u32,
 

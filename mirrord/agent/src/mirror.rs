@@ -21,10 +21,13 @@ use tracing::{Level, instrument};
 use crate::{
     AgentError,
     error::AgentResult,
-    http::filter::HttpFilter,
+    http::{
+        filter::{HttpFilter, add_invocation_headers},
+        restate,
+    },
     incoming::{
-        IncomingStream, IncomingStreamItem, MirrorHandle, MirroredHttp, MirroredTraffic,
-        RedirectorTaskError,
+        BufferBodyError, IncomingStream, IncomingStreamItem, MirrorHandle, MirroredHttp,
+        MirroredTraffic, RedirectorTaskError,
     },
     util::protocol_version::ClientProtocolVersion,
 };
@@ -153,12 +156,16 @@ impl TcpMirrorApi {
                             if filter.is_async() {
                                 let filter = filter.clone();
                                 ongoing.spawn(async move {
-                                    let (parts, body) = http.parts_and_body();
-                                    if filter.matches(parts, body).await {
-                                        return Some(http);
+                                    // A Restate invocation is matched once, with the client
+                                    // headers from its body.
+                                    if !reads_invocation_headers(&filter, &http) {
+                                        let (parts, body) = http.parts_and_body();
+                                        if filter.matches(parts, body).await {
+                                            return Some(http);
+                                        }
                                     }
 
-                                    if filter.needs_body() {
+                                    if needs_more_than_head(&filter, &http) {
                                         match_with_body(filter, http).await
                                     } else {
                                         None
@@ -167,12 +174,19 @@ impl TcpMirrorApi {
                                 continue;
                             }
 
+                            // A Restate invocation is matched once, with the client headers
+                            // from its body.
+                            if reads_invocation_headers(filter, &http) {
+                                ongoing.spawn(match_with_body(filter.clone(), http));
+                                continue;
+                            }
+
                             let (parts, body) = http.parts_and_body();
                             if filter.matches(parts, body).await {
                                 return Ok(M::Http(http));
                             }
 
-                            if filter.needs_body() {
+                            if needs_more_than_head(filter, &http) {
                                 let filter = filter.clone();
                                 ongoing.spawn(match_with_body(filter, http));
                             }
@@ -328,12 +342,48 @@ impl TcpMirrorApi {
     }
 }
 
-/// Buffers the body of a request that `filter` didn't match on its head alone, and
-/// matches it again. A body that fails to buffer can't be checked, so the request is skipped.
+/// Whether `filter` may match `http` on more than its head: a body filter on its body, a header
+/// filter on the client headers in the start of a Restate invocation's body.
+fn needs_more_than_head(filter: &HttpFilter, http: &MirroredHttp) -> bool {
+    filter.needs_body() || reads_invocation_headers(filter, http)
+}
+
+/// Whether `filter` matches on headers and `http` is a Restate invocation, so the filter needs the
+/// client headers from the start of its body.
+fn reads_invocation_headers(filter: &HttpFilter, http: &MirroredHttp) -> bool {
+    filter.reads_headers() && restate::is_invocation(&http.request_head.parts)
+}
+
+/// Buffers the body of a request that `filter` can't decide on its head alone, and matches it:
+/// the start of a Restate invocation's body for the client headers in it, and the whole body for
+/// a body filter. A request whose body fails to buffer is matched on what was read: its headers,
+/// with the client headers of an invocation when they were read, and no body.
 async fn match_with_body(filter: HttpFilter, mut http: MirroredHttp) -> Option<MirroredHttp> {
-    if let Err(error) = http.buffer_body().await {
+    let invocation = reads_invocation_headers(&filter, &http);
+    if invocation && let Err(error) = http.buffer_invocation_prefix().await {
+        // The copy of the request broke (the request failed, or the copy fell behind and lost
+        // frames), so there is nothing whole to mirror.
+        if matches!(error, BufferBodyError::Conn(_)) {
+            tracing::debug!(
+                error = %Report::new(&error),
+                "the copy of a Restate invocation broke before its client headers"
+            );
+            return None;
+        }
+        restate::warn_client_headers_unread(&error);
+    }
+    if filter.needs_body()
+        && let Err(error) = http.buffer_body().await
+    {
         tracing::debug!(?error, "failed to buffer request body");
-        return None;
+        // Without a body, only the headers can match, and those of any other request already
+        // failed to match on its head. A broken copy has nothing whole left to mirror.
+        if !invocation || matches!(error, BufferBodyError::Conn(_)) {
+            return None;
+        }
+    }
+    if invocation && let Some(headers) = http.invocation_headers() {
+        add_invocation_headers(&mut http.request_head.parts, headers);
     }
     let (parts, body) = http.parts_and_body();
     filter.matches(parts, body).await.then_some(http)

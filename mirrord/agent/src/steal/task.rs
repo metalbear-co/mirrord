@@ -22,7 +22,11 @@ use super::{
     subscriptions::{PortSubscription, PortSubscriptions},
 };
 use crate::{
-    http::{RawTcpReason, filter::HttpFilter},
+    http::{
+        RawTcpReason,
+        filter::{self, HttpFilter},
+        restate,
+    },
     incoming::{RedirectedHttp, RedirectedTcp, RedirectorTaskError, StealHandle, StolenTraffic},
     util::{ChannelClosedFuture, ClientId, protocol_version::ClientProtocolVersion},
 };
@@ -262,9 +266,18 @@ impl TcpStealerTask {
             }
         };
 
-        if filters.values().any(HttpFilter::needs_body) {
+        let needs_body = filters.values().any(HttpFilter::needs_body);
+        // A Restate invocation carries its client's headers in the start of its body, which a
+        // header filter needs before it can decide.
+        let needs_invocation_prefix =
+            filters.values().any(HttpFilter::reads_headers) && restate::is_invocation(http.parts());
+        if needs_body || needs_invocation_prefix {
             ongoing.spawn(async move {
-                if let Err(error) = http.buffer_body().await {
+                if needs_invocation_prefix && let Err(error) = http.buffer_invocation_prefix().await
+                {
+                    restate::warn_client_headers_unread(&error);
+                }
+                if needs_body && let Err(error) = http.buffer_body().await {
                     tracing::debug!(?error, "failed to buffer request body");
                 };
                 http
@@ -284,7 +297,11 @@ impl TcpStealerTask {
         let mut preempted = vec![]; // other clients that could receive the request as well
         let mut blocked_on_protocol = vec![]; // clients that cannot receive the request due to their protocol version
 
+        let invocation_headers = http.invocation_headers();
         let (parts, body_reader) = http.parts_and_body();
+        if let Some(headers) = invocation_headers {
+            filter::add_invocation_headers(parts, headers);
+        }
 
         for (client_id, filter) in filters {
             if filter.matches(parts, body_reader).await.not() {
