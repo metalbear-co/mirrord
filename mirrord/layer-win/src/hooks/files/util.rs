@@ -1,10 +1,16 @@
 //! Utility module for files redirection.
 
-use std::mem::MaybeUninit;
+use std::{borrow::Cow, mem::MaybeUninit};
 
-use mirrord_layer_lib::proxy_connection::make_proxy_request_with_response;
+use mirrord_layer_lib::{
+    file::{filter::FileMode, pattern_path::PatternPath},
+    proxy_connection::make_proxy_request_with_response,
+    setup::setup,
+};
 use mirrord_protocol::file::{MetadataInternal, SeekFileRequest, SeekFromInternal, XstatRequest};
-use mirrord_str_win::{GLOBAL_NAMESPACE_PATH, string_to_u16_buffer, u16_buffer_to_string};
+use mirrord_str_win::{
+    GLOBAL_NAMESPACE_PATH, UnixPath, path_to_unix_path, string_to_u16_buffer, u16_buffer_to_string,
+};
 use winapi::{
     shared::{minwindef::FILETIME, ntdef::POBJECT_ATTRIBUTES},
     um::{
@@ -72,10 +78,86 @@ pub fn read_object_attributes_name(object_attributes: POBJECT_ATTRIBUTES) -> Str
         let name_ustr = (*object_attributes).ObjectName;
 
         let buf = (*name_ustr).Buffer;
-        let len = (*name_ustr).Length;
+        // `Length` counts bytes, and no NUL has to follow them.
+        let len = usize::from((*name_ustr).Length) / size_of::<u16>();
 
-        let name = &*std::ptr::slice_from_raw_parts(buf, len as _);
+        let name = &*std::ptr::slice_from_raw_parts(buf, len);
         u16_buffer_to_string(name)
+    }
+}
+
+/// Where a hook that takes a path should send it.
+pub enum PathRoute {
+    /// The original syscall handles the path.
+    Local,
+    /// The filter hides the path from the program.
+    NotFound,
+    /// The agent handles the path.
+    Remote {
+        /// The path the program asked for.
+        requested_path: UnixPath,
+        /// The path on the remote, after `feature.fs.mapping`.
+        unix_path: String,
+    },
+}
+
+/// Decides where the path in `object_attributes` goes, from the `feature.fs` config.
+pub fn route_path(object_attributes: POBJECT_ATTRIBUTES) -> PathRoute {
+    let setup = setup();
+    if !setup.fs_hooks_enabled() {
+        return PathRoute::Local;
+    }
+
+    // Only NT disk paths convertible to a Unix path are candidates.
+    let name = read_object_attributes_name(object_attributes);
+
+    if !is_nt_path_disk_path(&name) {
+        return PathRoute::Local;
+    }
+
+    let Some(requested_path) = path_to_unix_path(name.clone()) else {
+        return PathRoute::Local;
+    };
+
+    // Some frameworks open the drive root (e.g. `C:\`) to inspect
+    // metadata. We don't remote the root directory.
+    if requested_path.path == "/" {
+        tracing::debug!("route_path: bypassing the remote for root directory \"{name}\"");
+        return PathRoute::Local;
+    }
+
+    // Patterns see the path with and without its drive.
+    let with_drive = requested_path.with_drive();
+    let pattern_path = PatternPath {
+        path: &requested_path.path,
+        with_drive: with_drive.as_deref(),
+    };
+    let mapped_path = setup
+        .file_remapper()
+        .change_pattern_path(pattern_path)
+        .map(Cow::into_owned);
+    let mapped = mapped_path.is_some();
+    let unix_path = mapped_path.unwrap_or_else(|| requested_path.path.clone());
+    if mapped {
+        tracing::debug!("route_path: mapping matched, \"{name}\" -> \"{unix_path}\"");
+    }
+
+    // A mapped path is a path on the remote, which has no drives.
+    let filter_path = if mapped {
+        PatternPath::from(&unix_path)
+    } else {
+        pattern_path
+    };
+    match setup.file_filter().check(filter_path) {
+        Some(FileMode::Local(_)) => {
+            tracing::trace!("route_path: \"{name}\" is local!");
+            PathRoute::Local
+        }
+        Some(FileMode::NotFound(_)) => PathRoute::NotFound,
+        Some(FileMode::ReadOnly(_)) | Some(FileMode::ReadWrite(_)) | None => PathRoute::Remote {
+            requested_path,
+            unix_path,
+        },
     }
 }
 
@@ -184,5 +266,30 @@ pub fn is_nt_path_disk_path<T: AsRef<str>>(path: T) -> bool {
 
         let prefix = DEVICE_HARDDISK.to_owned().to_lowercase();
         path.starts_with(&prefix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use winapi::shared::ntdef::{OBJECT_ATTRIBUTES, UNICODE_STRING};
+
+    use super::*;
+
+    /// The name ends after `Length` bytes, whatever follows it in memory.
+    #[test]
+    fn object_name_ends_at_its_length() {
+        let name = r"\??\C:\app\file";
+        let mut wide = format!("{name}.not-the-name").encode_utf16().collect::<Vec<_>>();
+        let bytes = u16::try_from(name.len() * size_of::<u16>()).expect("the test path is short");
+        let mut object_name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_mut_ptr(),
+        };
+        // SAFETY: all-zero is a valid `OBJECT_ATTRIBUTES`: no root directory and null pointers.
+        let mut attributes: OBJECT_ATTRIBUTES = unsafe { std::mem::zeroed() };
+        attributes.ObjectName = &mut object_name;
+
+        assert_eq!(read_object_attributes_name(&mut attributes), name);
     }
 }

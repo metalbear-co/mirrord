@@ -24,7 +24,7 @@
 //!    [`FileRemapper::change_pattern_path`](mirrord_layer_lib::file::mapper::FileRemapper::change_pattern_path)
 //!    and [`FileFilter::check`](mirrord_layer_lib::file::filter::FileFilter::check); the filter
 //!    decides remote-open / local-open / not-found. A mapped path is a remote path, so the filter
-//!    sees it without a drive.
+//!    sees it without a drive. Steps 2 to 4 are [`route_path`], shared with the path-based queries.
 //! 5. **write support** -- write-capable accesses (FILE_WRITE_DATA / FILE_APPEND_DATA /
 //!    GENERIC_WRITE) fall through; write IO is not yet remoted.
 //! 6. **pointer validation** -- `file_handle` and `io_status_block` are checked; invalid memory
@@ -55,18 +55,12 @@
 //! - They grow in linear numeric order from the starting point.
 
 use std::{
-    borrow::Cow,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use mirrord_layer_lib::{
-    file::{filter::FileMode, pattern_path::PatternPath},
-    proxy_connection::make_proxy_request_with_response,
-    setup::setup,
-};
+use mirrord_layer_lib::proxy_connection::make_proxy_request_with_response;
 use mirrord_protocol::file::{OpenFileRequest, OpenOptionsInternal};
-use mirrord_str_win::path_to_unix_path;
 use phnt::ffi::{_IO_STATUS_BLOCK, FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT};
 use winapi::{
     shared::{
@@ -80,7 +74,7 @@ use crate::{
     hooks::files::{
         managed_handle::{HandleContext, insert_handle},
         types::NT_CREATE_FILE_ORIGINAL,
-        util::{WindowsTime, is_nt_path_disk_path, read_object_attributes_name},
+        util::{PathRoute, WindowsTime, route_path},
     },
     process::memory::is_memory_valid,
 };
@@ -142,94 +136,34 @@ pub(in crate::hooks::files) unsafe fn handle(
             return STATUS_INVALID_PARAMETER;
         }
 
-        // 2. fs_hooks_enabled config
-        let setup = setup();
-        if !setup.fs_hooks_enabled() {
-            return run_original();
-        }
-
-        // 3. Path classification
-        //
-        // Only NT disk paths convertible to a Unix path are candidates.
-        let name = read_object_attributes_name(object_attributes);
-
-        if !is_nt_path_disk_path(&name) {
-            return run_original();
-        }
-
-        let Some(requested_path) = path_to_unix_path(name.clone()) else {
-            return run_original();
-        };
-
-        // Some frameworks open the drive root (e.g. `C:\`) to inspect
-        // metadata. We don't remote root directory handles.
-        if requested_path.path == "/" {
-            tracing::debug!(
-                "nt_create_file_hook: bypassing remote open for root directory \"{}\"",
-                name
-            );
-            return run_original();
-        }
-
-        // 4. Mapping + filter
-        //
-        // Run the parsed path through the file-remapper, then ask the
-        // filter whether it should be opened locally, treated as
-        // not-found, or remoted (read-only / read-write). Patterns see
-        // the path with and without its drive.
-        let with_drive = requested_path.with_drive();
-        let pattern_path = PatternPath {
-            path: &requested_path.path,
-            with_drive: with_drive.as_deref(),
-        };
-        let mapper = setup.file_remapper();
-        let mapped_path = mapper
-            .change_pattern_path(pattern_path)
-            .map(Cow::into_owned);
-        let mapped = mapped_path.is_some();
-        let unix_path = mapped_path.unwrap_or_else(|| requested_path.path.clone());
-        if mapped {
-            tracing::debug!(
-                "nt_create_file_hook: mapping matched, \"{}\" -> \"{}\"",
-                name,
-                unix_path
-            );
-        }
-
-        // A mapped path is a path on the remote, which has no drives.
-        let filter_path = if mapped {
-            PatternPath::from(&unix_path)
-        } else {
-            pattern_path
-        };
-        let filter = setup.file_filter();
-        match filter.check(filter_path) {
-            Some(FileMode::Local(_)) => {
-                tracing::trace!("nt_create_file_hook: reading \"{}\" locally!", name);
-                return run_original();
-            }
-            Some(FileMode::NotFound(_)) => {
+        // 2. - 4. Config, path classification, mapping and filter
+        let (requested_path, unix_path) = match route_path(object_attributes) {
+            PathRoute::Local => return run_original(),
+            PathRoute::NotFound => {
                 *file_handle = std::ptr::null_mut();
                 *io_status_block = _IO_STATUS_BLOCK::default();
                 return STATUS_OBJECT_PATH_NOT_FOUND;
             }
-            // TODO(gabriela): edit when supported!
-            Some(FileMode::ReadOnly(_)) | Some(FileMode::ReadWrite(_)) | None => {
-                // 5. Write support
-                //
-                // Write-capable accesses fall through to the original
-                // syscall; write IO is not yet remoted.
-                if desired_access & FILE_WRITE_DATA != 0
-                    || desired_access & FILE_APPEND_DATA != 0
-                    || desired_access & GENERIC_WRITE != 0
-                {
-                    tracing::debug!(
-                        path = unix_path,
-                        "nt_create_file_hook: write mode not supported presently. falling back to original!"
-                    );
-                    return run_original();
-                }
-            }
+            PathRoute::Remote {
+                requested_path,
+                unix_path,
+            } => (requested_path, unix_path),
+        };
+
+        // 5. Write support
+        //
+        // Write-capable accesses fall through to the original syscall;
+        // write IO is not yet remoted.
+        // TODO(gabriela): edit when supported!
+        if desired_access & FILE_WRITE_DATA != 0
+            || desired_access & FILE_APPEND_DATA != 0
+            || desired_access & GENERIC_WRITE != 0
+        {
+            tracing::debug!(
+                path = unix_path,
+                "nt_create_file_hook: write mode not supported presently. falling back to original!"
+            );
+            return run_original();
         }
 
         // 6. Pointer validation

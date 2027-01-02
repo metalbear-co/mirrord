@@ -13,8 +13,8 @@
 //!
 //! The handle-based stubs see every handle in the process (`NtWriteFile` every `WriteFile`,
 //! `NtDeviceIoControlFile` every Winsock operation), so they ask [`managed_file`], whose range
-//! check sends a handle that is not ours straight to the original. The path-based stubs have no
-//! handle, so they look up the managed handles open on the same path with
+//! check sends a handle that is not ours straight to the original. The path-based stub has no
+//! handle, so it looks up the managed handles open on the same path with
 //! [`for_each_handle_with_path`]. Every managed handle found either way is reported through
 //! [`UNSUPPORTED_OPERATIONS`], at `warn` the first time per kind of operation and at `debug`
 //! after that, so an application that loops over an unsupported call does not flood the log.
@@ -24,7 +24,6 @@
 //! - [`write`](fn@write): write IO against managed files is not yet remoted.
 //! - [`set_volume_information`]: volume-level metadata writes.
 //! - [`set_quota_information`]: per-user quota writes.
-//! - [`query_attributes`]: path-based attribute query.
 //! - [`query_quota_information`]: per-user quota queries.
 //! - [`delete_file`]: path-based deletion; write IO is out of scope.
 //! - [`device_io_control`]: arbitrary IOCTL; the buffers are untyped and may be huge or sensitive,
@@ -37,7 +36,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use phnt::ffi::{_IO_STATUS_BLOCK, FSINFOCLASS, PFILE_BASIC_INFORMATION, PIO_APC_ROUTINE};
+use phnt::ffi::{_IO_STATUS_BLOCK, FSINFOCLASS, PIO_APC_ROUTINE};
 use tracing::field;
 use winapi::{
     shared::ntdef::{
@@ -50,9 +49,8 @@ use crate::hooks::files::{
     managed_handle::{for_each_handle_with_path, managed_file},
     types::{
         NT_DELETE_FILE_ORIGINAL, NT_DEVICE_IO_CONTROL_FILE_ORIGINAL, NT_LOCK_FILE_ORIGINAL,
-        NT_QUERY_ATTRIBUTES_FILE_ORIGINAL, NT_QUERY_QUOTA_INFORMATION_FILE_ORIGINAL,
-        NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL, NT_SET_VOLUME_INFORMATION_FILE_ORIGINAL,
-        NT_UNLOCK_FILE_ORIGINAL, NT_WRITE_FILE_ORIGINAL,
+        NT_QUERY_QUOTA_INFORMATION_FILE_ORIGINAL, NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL,
+        NT_SET_VOLUME_INFORMATION_FILE_ORIGINAL, NT_UNLOCK_FILE_ORIGINAL, NT_WRITE_FILE_ORIGINAL,
     },
 };
 
@@ -68,7 +66,6 @@ enum UnsupportedOperation {
     DeviceIoControl,
     LockFile,
     UnlockFile,
-    QueryAttributes,
     DeleteFile,
 }
 
@@ -83,7 +80,6 @@ impl UnsupportedOperation {
             Self::DeviceIoControl => "NtDeviceIoControlFile",
             Self::LockFile => "NtLockFile",
             Self::UnlockFile => "NtUnlockFile",
-            Self::QueryAttributes => "NtQueryAttributesFile",
             Self::DeleteFile => "NtDeleteFile",
         }
     }
@@ -231,19 +227,6 @@ pub(in crate::hooks::files) unsafe fn set_quota_information(
 
         let original = NT_SET_QUOTA_INFORMATION_FILE_ORIGINAL.get().unwrap();
         original(file, io_status_block, buffer, length)
-    }
-}
-
-/// Body of `nt_query_attributes_file_hook`.
-pub(in crate::hooks::files) unsafe fn query_attributes(
-    object_attributes: POBJECT_ATTRIBUTES,
-    file_basic_info: PFILE_BASIC_INFORMATION,
-) -> NTSTATUS {
-    unsafe {
-        report_for_each_handle_with_path(UnsupportedOperation::QueryAttributes, object_attributes);
-
-        let original = NT_QUERY_ATTRIBUTES_FILE_ORIGINAL.get().unwrap();
-        original(object_attributes, file_basic_info)
     }
 }
 
@@ -451,13 +434,13 @@ mod tests {
             );
             reports.report(UnsupportedOperation::Write, None, file, None);
             reports.report(
-                UnsupportedOperation::QueryAttributes,
+                UnsupportedOperation::LockFile,
                 None,
                 file,
                 Some("/app/out.log"),
             );
             reports.report(
-                UnsupportedOperation::QueryAttributes,
+                UnsupportedOperation::LockFile,
                 None,
                 file,
                 Some("/app/out.log"),
