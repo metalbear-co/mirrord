@@ -161,7 +161,7 @@ GitLab can mask only single-line values, so it cannot mask the kubeconfig. Do no
 
 ### 4. Store the CI API key
 
-On the Enterprise plan, `mirrord ci` commands need a CI API key. On the Free and Team plans, skip this step. See [Using mirrord for CI on the Enterprise tier](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-the-enterprise-tier).
+On the Enterprise plan, `mirrord ci` commands need a CI API key. On the Free and Team plans, skip this step. See [Using mirrord for CI on each plan](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-each-plan).
 
 1. In a terminal on a machine with access to the cluster, run `mirrord ci api-key`. Outside a terminal, run `MIRRORD_PROGRESS_MODE=simple mirrord ci api-key`, or the command prints nothing and the key is lost.
 2. In **Settings > CI/CD > Variables**, add a variable with the key `MIRRORD_CI_API_KEY`.
@@ -524,7 +524,7 @@ Yes, for flow 1. Without the operator, the CLI creates the agent Job itself, so 
 
 ### Do GitLab CI jobs that use mirrord take user seats?
 
-No. The operator counts CI sessions and previews as machine sessions. `mirrord preview start` uses the kubeconfig identity, not the key. See [Using mirrord for CI on the Enterprise tier](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-the-enterprise-tier).
+No. The operator counts CI sessions and previews as machine sessions. `mirrord preview start` uses the kubeconfig identity, not the key. See [Using mirrord for CI on each plan](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-each-plan).
 
 ### How do I stop a mirrord preview environment when a GitLab merge request is merged?
 

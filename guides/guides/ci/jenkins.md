@@ -156,7 +156,7 @@ The `file` binding of `withCredentials` sets `KUBECONFIG` to a temporary copy of
 
 ### The CI API key
 
-With an Enterprise operator, `mirrord ci` commands need a CI API key. See [Using mirrord for CI on the Enterprise tier](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#using-mirrord-for-ci-on-the-enterprise-tier). Generate the key and store it as the Secret text credential `mirrord-ci-api-key`:
+With an Enterprise operator, `mirrord ci` commands need a CI API key. See [Creating a CI API key](https://metalbear.com/mirrord/docs/use-cases/mirrord-for-ci#creating-a-ci-api-key). Generate the key and store it as the Secret text credential `mirrord-ci-api-key`:
 
 ```sh
 # Run this in a terminal. In a script, it prints nothing unless you set MIRRORD_PROGRESS_MODE=simple.
